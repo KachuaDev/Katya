@@ -1,0 +1,319 @@
+# -*- coding: cp1251 -*-
+import os
+import sys
+import threading
+import time
+import warnings
+
+from dotenv import load_dotenv
+
+warnings.filterwarnings("ignore")
+
+try:
+    from gigachat import GigaChat
+except Exception:
+    GigaChat = None
+
+try:
+    import ollama
+except Exception:
+    ollama = None
+
+
+def _base_dir():
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.abspath(__file__))
+
+
+load_dotenv(os.path.join(_base_dir(), ".env"))
+
+
+class AiBrain:
+    def __init__(self, model_name):
+        self.model_name = model_name
+        self.current_game = "Неизвестная игра"
+        self.is_pro = False
+
+        self.credentials = (
+            os.getenv("GIGACHAT_CREDENTIALS")
+            or os.getenv("GIGACHAT_AUTH_KEY")
+            or os.getenv("GIGACHAT_API_KEY")
+            or ""
+        ).strip().strip('"').strip("'")
+        self.model = (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
+        self.vision_model = (
+            os.getenv("GIGACHAT_VISION_MODEL") or "GigaChat-2-Pro"
+        ).strip()
+        self.enabled = bool(self.credentials) and GigaChat is not None
+
+        self._clients = {}
+        self._clients_lock = threading.Lock()
+
+        self._image_lock = threading.Lock()
+        self._last_image_at = 0.0
+        self._last_image_answer = None
+        try:
+            self.image_interval = float(
+                os.getenv("GIGACHAT_IMAGE_INTERVAL") or 4.0
+            )
+        except Exception:
+            self.image_interval = 4.0
+
+        self.last_error = ""
+
+    def set_pro(self, status):
+        self.is_pro = bool(status)
+        return self.is_pro
+
+    def set_game(self, game_name):
+        name = (game_name or "").strip()
+        if name:
+            self.current_game = name
+
+    def _log(self, where, model, error):
+        self.last_error = str(error)[:200]
+        try:
+            print("[gigachat:%s:%s] %s" % (where, model, self.last_error))
+        except Exception:
+            pass
+
+    def _is_auth_error(self, error):
+        text = str(error).lower()
+        for marker in (
+            "401",
+            "403",
+            "unauthorized",
+            "forbidden",
+            "credentials",
+            "invalid_client",
+            "authentication",
+            "authorization",
+            "can't decode",
+            "invalid api key",
+            '"code":4',
+        ):
+            if marker in text:
+                return True
+        return False
+
+    def _get_client(self, model):
+        with self._clients_lock:
+            client = self._clients.get(model)
+            if client is not None:
+                return client
+            client = GigaChat(
+                credentials=self.credentials,
+                verify_ssl_certs=False,
+                model=model,
+                timeout=60,
+            )
+            self._clients[model] = client
+            return client
+
+    def _text_models(self):
+        models = []
+        for name in (self.model, "GigaChat"):
+            if name and name not in models:
+                models.append(name)
+        return models
+
+    def _vision_models(self):
+        models = []
+        for name in (self.vision_model, "GigaChat-2-Pro", "GigaChat-Pro"):
+            if name and name not in models:
+                models.append(name)
+        return models
+
+    def _ask_gigachat_text(self, prompt):
+        if not self.enabled:
+            return None
+        for model in self._text_models():
+            try:
+                client = self._get_client(model)
+                result = client.chat({
+                    "messages": [{"role": "user", "content": prompt}],
+                    "temperature": 0.4,
+                    "max_tokens": 400,
+                })
+                text = self._clean_reply(result.choices[0].message.content)
+                if text:
+                    return text
+            except Exception as e:
+                self._log("текст", model, e)
+                if self._is_auth_error(e):
+                    self.enabled = False
+                    return None
+        return None
+
+    def _ask_gigachat_image(self, prompt, image_path):
+        if not self.enabled:
+            return None
+        now = time.time()
+        with self._image_lock:
+            if (
+                self._last_image_at
+                and now - self._last_image_at < self.image_interval
+            ):
+                return self._last_image_answer
+            self._last_image_at = now
+        for model in self._vision_models():
+            try:
+                client = self._get_client(model)
+                with open(image_path, "rb") as handle:
+                    uploaded = client.upload_file(handle)
+                result = client.chat({
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": prompt,
+                            "attachments": [uploaded.id_],
+                        }
+                    ],
+                    "temperature": 0.4,
+                    "max_tokens": 400,
+                })
+                text = self._clean_reply(result.choices[0].message.content)
+                if text:
+                    with self._image_lock:
+                        self._last_image_answer = text
+                    return text
+            except Exception as e:
+                self._log("картинка", model, e)
+                if self._is_auth_error(e):
+                    self.enabled = False
+                    return None
+        return None
+
+    def _ask_gigachat(self, prompt, image_path=None):
+        if not self.is_pro or not self.enabled:
+            return None
+        if image_path and os.path.exists(image_path):
+            return self._ask_gigachat_image(prompt, image_path)
+        return self._ask_gigachat_text(prompt)
+
+    def _clean_reply(self, text):
+        text = (text or "").strip()
+        if not text:
+            return ""
+        while True:
+            low = text.lower()
+            start = low.find("<think")
+            if start == -1:
+                break
+            end = low.find("</think", start)
+            if end == -1:
+                text = text[:start].strip()
+                break
+            close = low.find(">", end)
+            if close == -1:
+                text = text[:start].strip()
+                break
+            text = (text[:start] + text[close + 1:]).strip()
+        return text.replace("</think>", "").strip()
+
+    def _ask_ollama(self, prompt, image_path=None):
+        if ollama is None:
+            return None
+        message = {"role": "user", "content": prompt}
+        if image_path and os.path.exists(image_path):
+            message["images"] = [image_path]
+        options = {"temperature": 0.4, "num_predict": 300}
+        try:
+            try:
+                response = ollama.chat(
+                    model=self.model_name,
+                    messages=[message],
+                    think=False,
+                    options=options,
+                    keep_alive="30m",
+                )
+            except TypeError:
+                response = ollama.chat(
+                    model=self.model_name,
+                    messages=[message],
+                    options=options,
+                    keep_alive="30m",
+                )
+            reply = response["message"]
+            raw = (reply.get("content") or "").strip()
+            text = self._clean_reply(raw)
+            if not text:
+                text = self._clean_reply(reply.get("thinking"))
+            if not text:
+                text = raw
+            return text or None
+        except Exception as e:
+            self._log("ollama", self.model_name, e)
+            return None
+
+    def ask(self, prompt, image_path=None):
+        answer = self._ask_gigachat(prompt, image_path=image_path)
+        if answer:
+            return answer
+        answer = self._ask_ollama(prompt, image_path=image_path)
+        if answer:
+            return answer
+        if self.enabled:
+            return "Не получилось получить ответ. Проверь интернет или ключ GigaChat в .env."
+        return "Локальная модель не ответила, а ключ GigaChat не задан."
+
+    def check_fight(self, image_path):
+        prompt = (
+            "Ты игровой штурман Кати. "
+            "Текущая игра: %s. "
+            "Посмотри на скриншот и помоги игроку. "
+            "Если на экране бой, опасность, враги, таймер или нужно срочно действовать, "
+            "ответь коротко и начни ответ со слова ПАУЗА. "
+            "Если по скриншоту нельзя понять, что это за игра, или игра не распознана, "
+            "ответь ровно: СПРОСИ_ИГРУ. "
+            "Если это спокойная сцена и подсказка не нужна, ответь одной короткой фразой "
+            "что сейчас можно делать. Отвечай по-русски."
+        ) % self.current_game
+
+        answer = self.ask(prompt, image_path=image_path)
+        clean = (answer or "").strip()
+        upper = clean.upper()
+        if upper.startswith("СПРОСИ_ИГРУ"):
+            return "СПРОСИ_ИГРУ"
+        return clean
+
+    def chat_only(self, user_text):
+        prompt = (
+            "Ты Катя, голосовой помощник на компьютере. "
+            "Отвечай по-русски, коротко и по делу. "
+            "Запрос пользователя: %s"
+        ) % user_text
+        return self.ask(prompt)
+
+    def decide_action(self, user_text, apps_list):
+        prompt = (
+            "Список программ: %s. "
+            "Запрос: '%s'. "
+            "Если пользователь просит открыть программу из списка, "
+            "ответь только точным именем из списка. "
+            "Иначе ответь: CHAT"
+        ) % (apps_list, user_text)
+        answer = self.ask(prompt).strip()
+        return answer
+
+    def warm_up(self):
+        if self.is_pro and self.enabled:
+            try:
+                self._get_client(self.model)
+                return True
+            except Exception:
+                return False
+        if ollama is None:
+            return False
+        try:
+            ollama.chat(
+                model=self.model_name,
+                messages=[{"role": "user", "content": "ok"}],
+                think=False,
+                options={"num_predict": 1, "temperature": 0.0},
+                keep_alive="30m",
+            )
+            return True
+        except Exception:
+            return False

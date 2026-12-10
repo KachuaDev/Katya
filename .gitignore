@@ -1,0 +1,17 @@
+# Секреты и приватные данные
+.env
+license.key
+generate_keys.py
+keys_for_lavatop.txt
+
+# Сборка
+dist/
+build/
+*.spec
+
+# Кэш Python
+__pycache__/
+*.pyc
+
+# Личная музыка пользователя
+music/
