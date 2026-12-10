@@ -334,8 +334,8 @@ def open_pro_window():
     ).pack(anchor="w", padx=18, pady=(0, 16))
 
     def buy_key():
-        # ВСТАВЬ_ССЫЛКУ_НА_ТОВАР_LAVA_TOP
-        webbrowser.open("https://lava.top")
+        # Ссылка на товар Lava.top
+        webbrowser.open("https://app.lava.top/products/77eec7bf-fdad-4f93-ad69-c1db091fb214/c6dcc5d0-1762-40e0-bc31-5af88f7ea41f")
 
     buy_button = make_button(
         card,
