@@ -32,6 +32,13 @@ def _base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
+REMOTE_SERVER_URL_SOURCES = (
+    "https://raw.githubusercontent.com/KachuaDev/Katya/main/server_url.txt",
+    "https://cdn.jsdelivr.net/gh/KachuaDev/Katya@main/server_url.txt",
+)
+DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
+
+
 load_dotenv(os.path.join(_base_dir(), ".env"))
 
 
@@ -41,9 +48,9 @@ class AiBrain:
         self.current_game = "Неизвестная игра"
         self.is_pro = False
         self.license_key = ""
-        self.server_url = (
-            os.getenv("KATYA_SERVER_URL") or "http://127.0.0.1:8000"
-        ).strip().rstrip("/")
+        env_server = (os.getenv("KATYA_SERVER_URL") or "").strip()
+        self.server_url = env_server.rstrip("/") if env_server else ""
+        self._server_url_resolved = bool(env_server)
 
         self.credentials = (
             os.getenv("GIGACHAT_CREDENTIALS")
@@ -139,10 +146,43 @@ class AiBrain:
                 models.append(name)
         return models
 
+    def _fetch_remote_server_url(self):
+        if requests is None:
+            return ""
+        for source in REMOTE_SERVER_URL_SOURCES:
+            try:
+                response = requests.get(source, timeout=3)
+            except Exception:
+                continue
+            if not response.ok:
+                continue
+            url = (response.text or "").strip()
+            if (
+                url.startswith("http")
+                and "." in url
+                and " " not in url
+                and "\n" not in url
+            ):
+                return url.rstrip("/")
+        return ""
+
+    def _ensure_server_url(self):
+        if self.server_url:
+            return self.server_url
+        if not self._server_url_resolved:
+            self._server_url_resolved = True
+            self.server_url = (
+                self._fetch_remote_server_url() or DEFAULT_SERVER_URL
+            )
+        return self.server_url
+
     def _ask_server(self, prompt, image_path=None):
         if not self.is_pro or not self.license_key:
             return None
-        if requests is None or not self.server_url:
+        if requests is None:
+            return None
+        server_url = self._ensure_server_url()
+        if not server_url:
             return None
         payload = {
             "license_key": self.license_key,
@@ -160,23 +200,23 @@ class AiBrain:
                 payload["image_base64"] = None
         try:
             response = requests.post(
-                self.server_url + "/ask",
+                server_url + "/ask",
                 json=payload,
                 timeout=(5, 90),
             )
         except Exception as e:
-            self._log("сервер", self.server_url, e)
+            self._log("сервер", server_url, e)
             return None
         if response.status_code == 403:
-            self._log("сервер", self.server_url, "403: ключ отклонён")
+            self._log("сервер", server_url, "403: ключ отклонён")
             return None
         if not response.ok:
-            self._log("сервер", self.server_url, "%s" % response.status_code)
+            self._log("сервер", server_url, "%s" % response.status_code)
             return None
         try:
             data = response.json()
         except Exception as e:
-            self._log("сервер", self.server_url, e)
+            self._log("сервер", server_url, e)
             return None
         text = self._clean_reply(data.get("answer"))
         return text or None
