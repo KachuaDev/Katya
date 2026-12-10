@@ -3,6 +3,10 @@
 license.key
 generate_keys.py
 keys_for_lavatop.txt
+keys_1m.txt
+keys_3m.txt
+keys_6m.txt
+keys_12m.txt
 
 # Сборка
 dist/

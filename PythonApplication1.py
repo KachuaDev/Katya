@@ -1,4 +1,6 @@
 # -*- coding: cp1251 -*-
+import datetime
+import email.utils
 import hashlib
 import os
 import queue
@@ -7,6 +9,7 @@ import tempfile
 import threading
 import time
 import tkinter
+import urllib.request
 import webbrowser
 
 from PIL import Image, ImageTk, ImageEnhance
@@ -52,42 +55,80 @@ YELLOW = "#fbbf24"
 DARK_TEXT = "#081018"
 
 LICENSE_FILE = os.path.join(BASE_DIR, "license.key")
-KEY_PREFIX = "KATYA-PRO-"
 KEY_SALT = "KATYA_SECRET_2026"
-KEY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+LICENSE_TERMS = (1, 3, 6, 12)
+PRO_UNTIL = None
 
 
-def key_checksum(body):
-    digest = hashlib.sha256((body + KEY_SALT).encode("utf-8")).hexdigest()
-    number = int(digest, 16)
-    chars = []
-    for _ in range(4):
-        number, rem = divmod(number, len(KEY_ALPHABET))
-        chars.append(KEY_ALPHABET[rem])
-    return "".join(chars)
+def key_hash(months, date_str):
+    raw = "%dM-%s-%s" % (months, date_str, KEY_SALT)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:4].upper()
 
 
-def validate_key(raw):
+def parse_key(raw):
     key = (raw or "").strip().upper()
-    if not key.startswith(KEY_PREFIX):
-        return False
     parts = key.split("-")
-    if len(parts) != 4:
-        return False
-    if parts[0] != "KATYA" or parts[1] != "PRO":
-        return False
-    body = "-".join(parts[:3])
-    return key_checksum(body) == parts[3]
+    if len(parts) != 4 or parts[0] != "KATYA":
+        return None
+    term = parts[1]
+    if len(term) < 2 or not term.endswith("M") or not term[:-1].isdigit():
+        return None
+    months = int(term[:-1])
+    if months not in LICENSE_TERMS:
+        return None
+    date_str = parts[2]
+    if len(date_str) != 8 or not date_str.isdigit():
+        return None
+    try:
+        expiry = datetime.date(
+            int(date_str[:4]), int(date_str[4:6]), int(date_str[6:8])
+        )
+    except ValueError:
+        return None
+    if key_hash(months, date_str) != parts[3]:
+        return None
+    return months, expiry
 
 
-def license_is_valid():
+def internet_date():
+    for url in ("https://ya.ru", "https://sber.ru"):
+        try:
+            request = urllib.request.Request(
+                url,
+                method="HEAD",
+                headers={"User-Agent": "Katya/2.12"},
+            )
+            with urllib.request.urlopen(request, timeout=3) as response:
+                header = response.headers.get("Date")
+            if not header:
+                continue
+            parsed = email.utils.parsedate_to_datetime(header)
+            if parsed is not None:
+                return parsed.date()
+        except Exception:
+            continue
+    return datetime.date.today()
+
+
+def key_expiry(raw):
+    parsed = parse_key(raw)
+    if parsed is None:
+        return None
+    _months, expiry = parsed
+    if expiry < internet_date():
+        return None
+    return expiry
+
+
+def license_expiry():
     if not os.path.exists(LICENSE_FILE):
-        return False
+        return None
     try:
         with open(LICENSE_FILE, "r", encoding="utf-8") as handle:
-            return validate_key(handle.read())
+            key = handle.read().strip()
     except Exception:
-        return False
+        return None
+    return key_expiry(key)
 
 
 def save_license(key):
@@ -105,7 +146,8 @@ opt.check_ram()
 size = opt.get_texture_size()
 eye = ScreenEye(size)
 brain = AiBrain(opt.model_name)
-brain.set_pro(license_is_valid())
+PRO_UNTIL = license_expiry()
+brain.set_pro(PRO_UNTIL is not None)
 ear = VoiceEar()
 mouth = VoiceMouth()
 launcher = AppLauncher(scan_now=False)
@@ -265,9 +307,10 @@ pro_button.pack(side="right", padx=(0, 12))
 
 
 def update_pro_button():
-    if brain.is_pro:
+    if brain.is_pro and PRO_UNTIL is not None:
+        label = "PRO до %s" % PRO_UNTIL.strftime("%d.%m.%Y")
         pro_button.config(
-            text="PRO АКТИВЕН",
+            text=label,
             bg=GREEN,
             fg=DARK_TEXT,
             activebackground="#10b981",
@@ -373,16 +416,27 @@ def open_pro_window():
 
     def activate():
         key = key_entry.get().strip().upper()
-        if not validate_key(key):
-            hint.config(text="Ключ не подошёл. Проверь его и попробуй снова.", fg="#fda4af")
+        hint.config(text="Проверяю ключ...", fg=YELLOW)
+        win.update_idletasks()
+        expiry = key_expiry(key)
+        if expiry is None:
+            hint.config(
+                text="Ключ не подошёл или срок подписки истёк.",
+                fg="#fda4af",
+            )
             return
         if not save_license(key):
             hint.config(text="Не удалось сохранить license.key.", fg="#fda4af")
             return
+        global PRO_UNTIL
+        PRO_UNTIL = expiry
         brain.set_pro(True)
         update_pro_button()
-        hint.config(text="Готово! Pro активирован.", fg=GREEN)
-        win.after(900, win.destroy)
+        hint.config(
+            text="Готово! Pro до %s." % expiry.strftime("%d.%m.%Y"),
+            fg=GREEN,
+        )
+        win.after(1200, win.destroy)
 
     activate_button = make_button(
         card,
