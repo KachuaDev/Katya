@@ -1,0 +1,19 @@
+# Основное приложение «Катя»
+pillow
+psutil
+pyttsx3
+SpeechRecognition
+sounddevice
+mss
+requests
+python-dotenv
+ollama
+gigachat
+
+# Мини-сервер проксирования GigaChat
+fastapi
+uvicorn[standard]
+pydantic
+
+# Сборка одного exe
+pyinstaller

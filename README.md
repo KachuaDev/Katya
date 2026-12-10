@@ -108,20 +108,35 @@ python -m venv .venv
 .venv\Scripts\activate
 
 # 3. Установите зависимости
-pip install pillow psutil pyttsx3 SpeechRecognition sounddevice requests python-dotenv ollama gigachat
+pip install -r requirements.txt
 
 # 4. Запустите
 python PythonApplication1.py
 ```
 
-Для Pro-режима создайте файл `.env` рядом со скриптом:
+### Pro без `.env` у покупателя — сервер-прокси
+
+Покупателю **не нужно** создавать `.env` с ключами GigaChat. Достаточно ввести лицензионный ключ — приложение отправит его на мини-сервер (`server.py`), а тот сам обратится к GigaChat.
+
+Запуск сервера (на вашей машине или хостинге):
+
+```bash
+# ключ GigaChat задаётся только на сервере
+set GIGACHAT_CREDENTIALS=ваш_authorization_key
+uvicorn server:app --host 0.0.0.0 --port 8000
+```
+
+Эндпоинт `POST /ask` принимает `{"license_key": "...", "prompt": "...", "image_base64": null}`. Если ключ верный и не истёк — сервер сам запрашивает `GigaChat` / `GigaChat-2-Pro` и возвращает `{"answer": "..."}`. Неверный или просроченный ключ → `HTTP 403`.
+
+Чтобы приложение знало адрес сервера, задайте переменную окружения (по умолчанию `http://127.0.0.1:8000`):
 
 ```env
-GIGACHAT_CREDENTIALS=ваш_authorization_key
-GIGACHAT_MODEL=GigaChat-2
-GIGACHAT_VISION_MODEL=GigaChat-2-Pro
-GIGACHAT_IMAGE_INTERVAL=4
+KATYA_SERVER_URL=https://ваш-сервер.example.com
 ```
+
+Порядок работы Pro: **сервер по ключу → локальный `GIGACHAT_CREDENTIALS` в `.env` (если задан) → локальная Ollama (Qwen)**. Если сервер или интернет недоступны, Катя без ошибок отвечает через локальную модель.
+
+> Для локальной разработки можно по-прежнему создать `.env` рядом со скриптом и положить туда `GIGACHAT_CREDENTIALS`.
 
 ---
 
@@ -135,7 +150,7 @@ python -m PyInstaller --noconsole --onefile --clean --name Katya ^
   PythonApplication1.py
 ```
 
-Готовый файл появится в `dist\Katya.exe`. Не забудьте положить рядом `.env` (и `license.key`, если нужен Pro на этой машине).
+Готовый файл появится в `dist\Katya.exe`. Покупателю не нужен `.env`: Pro активируется ключом через сервер (`KATYA_SERVER_URL`). Локальный `.env` с `GIGACHAT_CREDENTIALS` — опционально, для разработки.
 
 ---
 
@@ -157,7 +172,9 @@ python -m PyInstaller --noconsole --onefile --clean --name Katya ^
 ```
 PythonApplication1/
 ├── PythonApplication1.py   # главное окно, Pro-UI, лицензия
-├── brain.py                # гибридный AI: GigaChat + Ollama
+├── brain.py                # гибридный AI: сервер/GigaChat + Ollama
+├── server.py               # FastAPI-прокси GigaChat по лицензионному ключу
+├── requirements.txt        # зависимости приложения и сервера
 ├── music.py                # легальный локальный плеер
 ├── apps.py                 # поиск и запуск игр/программ
 ├── eye.py                  # скриншоты экрана

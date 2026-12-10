@@ -140,6 +140,16 @@ def save_license(key):
         return False
 
 
+def read_license_key():
+    if not os.path.exists(LICENSE_FILE):
+        return ""
+    try:
+        with open(LICENSE_FILE, "r", encoding="utf-8") as handle:
+            return handle.read().strip()
+    except Exception:
+        return ""
+
+
 opt = Optimizer()
 opt.check_ram()
 
@@ -147,7 +157,7 @@ size = opt.get_texture_size()
 eye = ScreenEye(size)
 brain = AiBrain(opt.model_name)
 PRO_UNTIL = license_expiry()
-brain.set_pro(PRO_UNTIL is not None)
+brain.set_pro(PRO_UNTIL is not None, read_license_key())
 ear = VoiceEar()
 mouth = VoiceMouth()
 launcher = AppLauncher(scan_now=False)
@@ -430,7 +440,7 @@ def open_pro_window():
             return
         global PRO_UNTIL
         PRO_UNTIL = expiry
-        brain.set_pro(True)
+        brain.set_pro(True, key)
         update_pro_button()
         hint.config(
             text="Готово! Pro до %s." % expiry.strftime("%d.%m.%Y"),

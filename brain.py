@@ -1,4 +1,5 @@
 # -*- coding: cp1251 -*-
+import base64
 import os
 import sys
 import threading
@@ -8,6 +9,11 @@ import warnings
 from dotenv import load_dotenv
 
 warnings.filterwarnings("ignore")
+
+try:
+    import requests
+except Exception:
+    requests = None
 
 try:
     from gigachat import GigaChat
@@ -34,6 +40,10 @@ class AiBrain:
         self.model_name = model_name
         self.current_game = "Неизвестная игра"
         self.is_pro = False
+        self.license_key = ""
+        self.server_url = (
+            os.getenv("KATYA_SERVER_URL") or "http://127.0.0.1:8000"
+        ).strip().rstrip("/")
 
         self.credentials = (
             os.getenv("GIGACHAT_CREDENTIALS")
@@ -62,8 +72,12 @@ class AiBrain:
 
         self.last_error = ""
 
-    def set_pro(self, status):
+    def set_pro(self, status, license_key=None):
         self.is_pro = bool(status)
+        if license_key is not None:
+            self.license_key = (license_key or "").strip().upper()
+        if not self.is_pro:
+            self.license_key = ""
         return self.is_pro
 
     def set_game(self, game_name):
@@ -124,6 +138,48 @@ class AiBrain:
             if name and name not in models:
                 models.append(name)
         return models
+
+    def _ask_server(self, prompt, image_path=None):
+        if not self.is_pro or not self.license_key:
+            return None
+        if requests is None or not self.server_url:
+            return None
+        payload = {
+            "license_key": self.license_key,
+            "prompt": prompt,
+            "image_base64": None,
+        }
+        if image_path and os.path.exists(image_path):
+            try:
+                with open(image_path, "rb") as handle:
+                    payload["image_base64"] = base64.b64encode(
+                        handle.read()
+                    ).decode("ascii")
+            except Exception as e:
+                self._log("сервер:картинка", "base64", e)
+                payload["image_base64"] = None
+        try:
+            response = requests.post(
+                self.server_url + "/ask",
+                json=payload,
+                timeout=(5, 90),
+            )
+        except Exception as e:
+            self._log("сервер", self.server_url, e)
+            return None
+        if response.status_code == 403:
+            self._log("сервер", self.server_url, "403: ключ отклонён")
+            return None
+        if not response.ok:
+            self._log("сервер", self.server_url, "%s" % response.status_code)
+            return None
+        try:
+            data = response.json()
+        except Exception as e:
+            self._log("сервер", self.server_url, e)
+            return None
+        text = self._clean_reply(data.get("answer"))
+        return text or None
 
     def _ask_gigachat_text(self, prompt):
         if not self.enabled:
@@ -186,7 +242,12 @@ class AiBrain:
         return None
 
     def _ask_gigachat(self, prompt, image_path=None):
-        if not self.is_pro or not self.enabled:
+        if not self.is_pro:
+            return None
+        answer = self._ask_server(prompt, image_path=image_path)
+        if answer:
+            return answer
+        if not self.enabled:
             return None
         if image_path and os.path.exists(image_path):
             return self._ask_gigachat_image(prompt, image_path)
@@ -254,9 +315,12 @@ class AiBrain:
         answer = self._ask_ollama(prompt, image_path=image_path)
         if answer:
             return answer
-        if self.enabled:
-            return "Не получилось получить ответ. Проверь интернет или ключ GigaChat в .env."
-        return "Локальная модель не ответила, а ключ GigaChat не задан."
+        if self.is_pro and (self.license_key or self.enabled):
+            return (
+                "Не получилось получить ответ. Проверь интернет "
+                "или соединение с сервером Katya."
+            )
+        return "Локальная модель не ответила. Проверь, запущен ли Ollama."
 
     def check_fight(self, image_path):
         prompt = (
@@ -298,6 +362,8 @@ class AiBrain:
         return answer
 
     def warm_up(self):
+        if self.is_pro and self.license_key:
+            return True
         if self.is_pro and self.enabled:
             try:
                 self._get_client(self.model)
