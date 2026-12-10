@@ -45,6 +45,8 @@ if (-not $serverUp) {
 }
 
 $cfLog = Join-Path $data "tunnel.log"
+Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 600
 Remove-Item $cfLog -ErrorAction SilentlyContinue
 Write-Host "[Katya] Starting public tunnel..."
 Start-Process -FilePath $cf -ArgumentList @("tunnel", "--url", "http://127.0.0.1:8000", "--no-autoupdate") -WindowStyle Hidden -RedirectStandardOutput $cfLog -RedirectStandardError "$cfLog.err" | Out-Null
