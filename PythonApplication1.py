@@ -28,9 +28,11 @@ def _bring_existing_to_front():
         user32 = ctypes.WinDLL("user32", use_last_error=True)
         user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
         user32.FindWindowW.restype = ctypes.c_void_p
-        hwnd = user32.FindWindowW(None, "Катя 2.13")
-        if not hwnd:
-            hwnd = user32.FindWindowW(None, "Катя 2.12")
+        hwnd = 0
+        for _title in ("Катя 2.15", "Катя 2.14", "Катя 2.13", "Катя 2.12"):
+            hwnd = user32.FindWindowW(None, _title)
+            if hwnd:
+                break
         if hwnd:
             user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
             user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
@@ -309,7 +311,7 @@ def _warm_up():
 threading.Thread(target=_warm_up, daemon=True).start()
 
 window = tkinter.Tk()
-window.title("Катя 2.13")
+window.title("Катя 2.15")
 window.geometry("%dx%d" % (WIDTH, HEIGHT))
 window.configure(bg=BG)
 window.attributes("-topmost", True)
@@ -1243,6 +1245,235 @@ def _normalize_text(text):
     return re.sub(r"\s+", " ", (text or "").strip().lower().replace("ё", "е"))
 
 
+_OPEN_VERBS = (
+    "открой", "открыть", "открывай", "запусти", "запустить", "запускай",
+    "включи", "включить", "стартуй", "загрузи", "вруби",
+)
+
+_APP_ALIASES = {
+    "хром": "google chrome",
+    "хром браузер": "google chrome",
+    "гугл хром": "google chrome",
+    "chrome": "google chrome",
+    "гугл": "google chrome",
+    "роблокс": "roblox",
+    "роблокс плеер": "roblox player",
+    "роблокс студио": "roblox studio",
+    "стим": "steam",
+    "steam": "steam",
+    "опера": "браузер opera gx",
+    "опера гх": "браузер opera gx",
+    "opera": "браузер opera gx",
+    "яндекс браузер": "яндекс браузер с алисой ai",
+    "яндекс": "яндекс браузер с алисой ai",
+    "эдж": "microsoft edge",
+    "edge": "microsoft edge",
+    "ворд": "word",
+    "word": "word",
+    "эксель": "excel",
+    "excel": "excel",
+    "паверпоинт": "powerpoint",
+    "powerpoint": "powerpoint",
+    "пауэрпоинт": "powerpoint",
+    "пайчарм": "pycharm 2026.2",
+    "пипчарм": "pycharm 2026.2",
+    "pycharm": "pycharm 2026.2",
+    "визуал студио": "visual studio 2022",
+    "visual studio": "visual studio 2022",
+    "обс": "obs",
+    "obs": "obs",
+    "телеграм": "telegram",
+    "telegram": "telegram",
+    "дискорд": "discord",
+    "discord": "discord",
+}
+
+_SYSTEM_APPS = {
+    "блокнот": "notepad.exe",
+    "notepad": "notepad.exe",
+    "калькулятор": "calc.exe",
+    "calculator": "calc.exe",
+    "пейнт": "mspaint.exe",
+    "paint": "mspaint.exe",
+    "ножницы": "snippingtool.exe",
+    "snipping tool": "snippingtool.exe",
+    "проводник": "explorer.exe",
+    "explorer": "explorer.exe",
+    "wordpad": "write.exe",
+    "вордпад": "write.exe",
+    "терминал": "wt.exe",
+    "terminal": "wt.exe",
+    "диспетчер задач": "taskmgr.exe",
+    "task manager": "taskmgr.exe",
+    "настройки": "ms-settings:",
+    "параметры": "ms-settings:",
+    "settings": "ms-settings:",
+    "панель управления": "control.exe",
+    "control panel": "control.exe",
+    "командная строка": "cmd.exe",
+    "cmd": "cmd.exe",
+    "powershell": "powershell.exe",
+}
+
+_SITE_ALIASES = {
+    "ютуб": "https://www.youtube.com",
+    "youtube": "https://www.youtube.com",
+    "вк": "https://vk.com",
+    "vk": "https://vk.com",
+    "вконтакте": "https://vk.com",
+    "телеграм веб": "https://web.telegram.org",
+    "telegram web": "https://web.telegram.org",
+    "яндекс поиск": "https://ya.ru",
+    "яндекс.поиск": "https://ya.ru",
+    "гугл поиск": "https://www.google.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "гитхаб": "https://github.com",
+    "госуслуги": "https://www.gosuslugi.ru",
+    "почта": "https://mail.google.com",
+    "почту": "https://mail.google.com",
+    "браузер": "https://www.google.com",
+    "интернет": "https://www.google.com",
+}
+
+
+def _strip_open_prefix(text):
+    low = _normalize_text(text)
+    low = re.sub(r"^(пожалуйста|плиз|пж|катя|катюша|катенька|катерина)\s+", "", low)
+    low = re.sub(r"^(открой|открыть|открывай|запусти|запустить|запускай|включи|включить|стартуй|загрузи|вруби)\s+", "", low)
+    low = re.sub(r"^(пожалуйста|плиз|пж)\s+", "", low)
+    low = re.sub(r"^(игру|программу|приложение|сайт)\s+", "", low)
+    low = re.sub(r"\s+(пожалуйста|плиз|пж|катя)$", "", low)
+    return low.strip(" .,!?:;-—")
+
+
+def _find_app(query):
+    q = _normalize_text(query)
+    q = _APP_ALIASES.get(q, q)
+    if not q:
+        return None
+    try:
+        if not launcher.found_apps:
+            launcher.scan()
+    except Exception:
+        pass
+    if q in launcher.found_apps:
+        return q
+    matches = []
+    for key in launcher.found_apps:
+        k = _normalize_text(key)
+        if q == k:
+            return key
+        if len(q) >= 3 and q in k:
+            matches.append((-len(k), key))
+    if matches:
+        matches.sort()
+        return matches[0][1]
+    tokens = [t for t in re.split(r"[^0-9a-zа-я]+", q) if len(t) >= 3]
+    if not tokens:
+        return None
+    best_key = None
+    best_score = 0
+    for key in launcher.found_apps:
+        k = _normalize_text(key)
+        score = sum(1 for t in tokens if t in k)
+        if score > best_score:
+            best_score = score
+            best_key = key
+    if best_key and best_score >= max(1, len(tokens) - 1):
+        return best_key
+    return None
+
+
+def _candidate_apps(user_text, limit=20):
+    low = _normalize_text(user_text)
+    tokens = [t for t in re.split(r"[^0-9a-zа-я]+", low) if len(t) >= 3]
+    scored = []
+    for key in launcher.found_apps:
+        k = _normalize_text(key)
+        score = sum(1 for t in tokens if t in k)
+        if score:
+            scored.append((score, key))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [key for _, key in scored[:limit]]
+
+
+def handle_direct_command(user_text):
+    low = _normalize_text(user_text)
+    if not low:
+        return None
+
+    if re.search(r"\b(котор(ый|ое) час|сколько времени|текущее время|время сейчас)\b", low):
+        return "Сейчас %s." % time.strftime("%H:%M")
+
+    if re.search(r"\b(какое сегодня число|какая сегодня дата|какой сегодня день|сегодняшняя дата)\b", low):
+        months = (
+            "января", "февраля", "марта", "апреля", "мая", "июня",
+            "июля", "августа", "сентября", "октября", "ноября", "декабря",
+        )
+        now = datetime.datetime.now()
+        return "Сегодня %d %s %d года." % (now.day, months[now.month - 1], now.year)
+
+    search_match = re.match(r"^(найди|поищи|загугли|погугли|search)\s+(.+)$", low)
+    if search_match:
+        query = search_match.group(2).strip(" .,!?:;-—")
+        if query:
+            webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(query))
+            return "Ищу в интернете: %s." % query
+
+    open_match = re.match(
+        r"^(открой|открыть|открывай|запусти|запустить|запускай|включи|включить|стартуй|загрузи|вруби)\s+(.+)$",
+        low,
+    )
+    if open_match:
+        target = _strip_open_prefix(open_match.group(2))
+        if not target:
+            return None
+
+        site = _SITE_ALIASES.get(target)
+        if site:
+            webbrowser.open(site)
+            return "Открываю %s." % target
+
+        if target.startswith(("http://", "https://")):
+            webbrowser.open(target)
+            return "Открываю сайт."
+        if re.match(r"^[a-z0-9-]+\.[a-z]{2,}(/.*)?$", target):
+            webbrowser.open("https://" + target)
+            return "Открываю сайт %s." % target
+
+        system_app = _SYSTEM_APPS.get(target)
+        if system_app:
+            try:
+                os.startfile(system_app)
+                return "Открываю %s." % target
+            except Exception:
+                return "Не получилось открыть %s." % target
+
+        app = _find_app(target)
+        if app:
+            try:
+                launcher.run_by_name(app)
+                return "Открываю %s." % app
+            except Exception:
+                return "Не получилось открыть %s." % app
+
+        return "Не нашла программу «%s». Попробуй сказать по-другому." % target
+
+    # Точное имя программы/сайта без слова «открой».
+    if low in _SYSTEM_APPS:
+        try:
+            os.startfile(_SYSTEM_APPS[low])
+            return "Открываю %s." % low
+        except Exception:
+            return "Не получилось открыть %s." % low
+    if low in _SITE_ALIASES:
+        webbrowser.open(_SITE_ALIASES[low])
+        return "Открываю %s." % low
+
+    return None
+
+
 def handle_navigator_command(user_text):
     low = _normalize_text(user_text)
     if "штурман" not in low:
@@ -1259,7 +1490,10 @@ def handle_navigator_command(user_text):
 def extract_wake_command(text):
     raw = (text or "").strip()
     low = raw.lower().replace("ё", "е")
-    match = re.search(r"\bкат(я|ю|е|ь|ей)\b", low)
+    match = re.search(
+        r"\bкат(я|ю|е|ь|ей|юша|юши|юше|юшу|юш|енька|еньки|еньке|еньку|еньк|ерина|ерины|ерине|ерину|ерин)\b",
+        low,
+    )
     if not match:
         return None
     command = (raw[:match.start()] + " " + raw[match.end():]).strip(" ,.!?:;-—")
@@ -1281,14 +1515,29 @@ def process_command(user_text, from_voice=False):
             say_text(music_answer)
         return
 
-    apps_names = list(launcher.found_apps.keys())
-    decision = brain.decide_action(user_text, apps_names)
+    direct_answer = handle_direct_command(user_text)
+    if direct_answer is not None:
+        add_message("Катя", direct_answer)
+        say_text(direct_answer)
+        return
 
-    if decision != "CHAT" and launcher.run_by_name(decision):
-        answer = "Запускаю %s!" % decision
+    # Для запуска программ сначала пробуем офлайн-сопоставление по названию.
+    app = _find_app(user_text)
+    if app and launcher.run_by_name(app):
+        answer = "Запускаю %s!" % app
         add_message("Катя", answer)
         say_text(answer)
         return
+
+    # Если офлайн не получилось, даём модели короткий список кандидатов.
+    apps_names = _candidate_apps(user_text, limit=15)
+    if apps_names:
+        decision = brain.decide_action(user_text, apps_names)
+        if decision in launcher.found_apps and launcher.run_by_name(decision):
+            answer = "Запускаю %s!" % decision
+            add_message("Катя", answer)
+            say_text(answer)
+            return
 
     answer = brain.chat_only(user_text)
     add_message("Катя", answer)

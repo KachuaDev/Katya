@@ -322,15 +322,25 @@ class AiBrain:
     def _ask_ollama(self, prompt, image_path=None):
         if ollama is None:
             return None
+        system = {
+            "role": "system",
+            "content": (
+                "Ты Катя, голосовой помощник на компьютере. "
+                "Отвечай по-русски кратко и по делу, без рассуждений и без тегов."
+            ),
+        }
         message = {"role": "user", "content": prompt}
         if image_path and os.path.exists(image_path):
             message["images"] = [image_path]
-        options = {"temperature": 0.4, "num_predict": 300}
+        messages = [system, message]
+        # qwen3-vl сначала тратит токены на внутренние рассуждения,
+        # поэтому лимит должен быть с запасом, иначе ответ остаётся пустым.
+        options = {"temperature": 0.3, "num_predict": 900}
         try:
             try:
                 response = ollama.chat(
                     model=self.model_name,
-                    messages=[message],
+                    messages=messages,
                     think=False,
                     options=options,
                     keep_alive="30m",
@@ -338,17 +348,14 @@ class AiBrain:
             except TypeError:
                 response = ollama.chat(
                     model=self.model_name,
-                    messages=[message],
+                    messages=messages,
                     options=options,
                     keep_alive="30m",
                 )
             reply = response["message"]
             raw = (reply.get("content") or "").strip()
             text = self._clean_reply(raw)
-            if not text:
-                text = self._clean_reply(reply.get("thinking"))
-            if not text:
-                text = raw
+            # Рассуждения модели не выдаём пользователю как ответ.
             return text or None
         except Exception as e:
             self._log("ollama", self.model_name, e)
