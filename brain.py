@@ -80,9 +80,9 @@ class AiBrain:
         self.last_error = ""
 
     def set_pro(self, status, license_key=None):
-        self.is_pro = bool(status)
         if license_key is not None:
             self.license_key = (license_key or "").strip().upper()
+        self.is_pro = bool(status) and bool(self.license_key)
         if not self.is_pro:
             self.license_key = ""
         return self.is_pro
@@ -177,7 +177,9 @@ class AiBrain:
         return self.server_url
 
     def _ask_server(self, prompt, image_path=None):
-        if not self.is_pro or not self.license_key:
+        if not self.is_pro:
+            return None
+        if not self.license_key:
             return None
         if requests is None:
             return None
@@ -222,6 +224,8 @@ class AiBrain:
         return text or None
 
     def _ask_gigachat_text(self, prompt):
+        if not self.is_pro or not self.license_key:
+            return None
         if not self.enabled:
             return None
         for model in self._text_models():
@@ -243,6 +247,8 @@ class AiBrain:
         return None
 
     def _ask_gigachat_image(self, prompt, image_path):
+        if not self.is_pro or not self.license_key:
+            return None
         if not self.enabled:
             return None
         now = time.time()
@@ -282,7 +288,7 @@ class AiBrain:
         return None
 
     def _ask_gigachat(self, prompt, image_path=None):
-        if not self.is_pro:
+        if not self.is_pro or not self.license_key:
             return None
         answer = self._ask_server(prompt, image_path=image_path)
         if answer:
@@ -403,7 +409,11 @@ class AiBrain:
 
     def warm_up(self):
         if self.is_pro and self.license_key:
-            return True
+            try:
+                self._ensure_server_url()
+                return True
+            except Exception:
+                return False
         if self.is_pro and self.enabled:
             try:
                 self._get_client(self.model)

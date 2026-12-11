@@ -158,8 +158,22 @@ opt.check_ram()
 size = opt.get_texture_size()
 eye = ScreenEye(size)
 brain = AiBrain(opt.model_name)
-PRO_UNTIL = license_expiry()
-brain.set_pro(PRO_UNTIL is not None, read_license_key())
+
+
+def refresh_pro_status():
+    global PRO_UNTIL
+    key = read_license_key()
+    expiry = key_expiry(key) if key else None
+    if expiry is not None:
+        PRO_UNTIL = expiry
+        brain.set_pro(True, key)
+    else:
+        PRO_UNTIL = None
+        brain.set_pro(False, "")
+    return PRO_UNTIL
+
+
+refresh_pro_status()
 ear = VoiceEar()
 mouth = VoiceMouth()
 launcher = AppLauncher(scan_now=False)
@@ -484,6 +498,7 @@ def open_pro_window():
         global PRO_UNTIL
         PRO_UNTIL = expiry
         brain.set_pro(True, key)
+        threading.Thread(target=brain.warm_up, daemon=True).start()
         update_pro_button()
         hint.config(
             text="Готово! Pro до %s." % expiry.strftime("%d.%m.%Y"),
