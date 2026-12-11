@@ -3,31 +3,27 @@
 
 Запуск:
     set GIGACHAT_CREDENTIALS=<ваш_authorization_key>
-    set SUPPORT_BOT_TOKEN=<токен_telegram_бота>
-    set ADMIN_ID=<ваш_telegram_id>
     uvicorn server:app --host 0.0.0.0 --port 8000
 
 Покупателю не нужен .env: приложение шлёт лицензионный ключ на этот сервер,
-а сервер сам обращается к GigaChat. Встроенный чат поддержки пересылает
-сообщения покупателей в Telegram админу и возвращает его ответы в приложение.
+а сервер сам обращается к GigaChat. Встроенный чат поддержки работает напрямую
+через этот сервер: покупатель пишет в приложении, админ отвечает в веб-панели.
+
+Админ-панель:
+    http://127.0.0.1:8000/admin?key=KATYA_ADMIN_2026
 """
 import base64
 import datetime
 import hashlib
 import io
 import os
-import re
 import threading
 import time
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-
-try:
-    import requests as http_requests
-except Exception:
-    http_requests = None
 
 try:
     from dotenv import load_dotenv
@@ -56,8 +52,9 @@ GIGACHAT_VISION_MODEL = (
     os.getenv("GIGACHAT_VISION_MODEL") or "GigaChat-2-Pro"
 ).strip()
 
-SUPPORT_BOT_TOKEN = (os.getenv("SUPPORT_BOT_TOKEN") or "").strip()
-ADMIN_ID = (os.getenv("ADMIN_ID") or "").strip()
+ADMIN_PANEL_KEY = (
+    os.getenv("ADMIN_PANEL_KEY") or "KATYA_ADMIN_2026"
+).strip()
 
 app = FastAPI(title="Katya License Proxy")
 
@@ -65,8 +62,7 @@ _clients = {}
 _clients_lock = threading.Lock()
 
 _support_lock = threading.Lock()
-_support_chats = {}
-_tg_offset = 0
+chats = {}
 
 
 class AskRequest(BaseModel):
@@ -77,8 +73,13 @@ class AskRequest(BaseModel):
 
 class SupportSendRequest(BaseModel):
     client_id: str
-    name: str = ""
     text: str = ""
+
+
+class AdminReplyRequest(BaseModel):
+    client_id: str
+    text: str = ""
+    key: str = ""
 
 
 def key_hash(months, date_str):
@@ -178,114 +179,391 @@ def ask_gigachat(prompt, image_base64):
     return (result.choices[0].message.content or "").strip()
 
 
-_SUPPORT_TAG_RE = re.compile(r"\[ID:\s*([A-Za-z0-9_-]{1,64})\]", re.IGNORECASE)
+_SUPPORT_MAX_HISTORY = 500
 
 
 def _support_add(client_id, sender, text):
-    cid = (client_id or "").strip()
+    cid = (client_id or "").strip()[:64]
     body = (text or "").strip()
     if not cid or not body:
         return
-    entry = {"sender": sender, "text": body, "ts": int(time.time())}
+    entry = {
+        "sender": sender,
+        "text": body[:4000],
+        "time": time.strftime("%H:%M"),
+    }
     with _support_lock:
-        _support_chats.setdefault(cid, []).append(entry)
+        history = chats.pop(cid, [])
+        history.append(entry)
+        chats[cid] = history[-_SUPPORT_MAX_HISTORY:]
 
 
 def _support_history(client_id):
     with _support_lock:
-        return list(_support_chats.get((client_id or "").strip(), []))
+        return list(chats.get((client_id or "").strip()[:64], []))
 
 
-def _tg_api(method, payload, timeout=15):
-    if not SUPPORT_BOT_TOKEN:
-        return None
-    url = "https://api.telegram.org/bot%s/%s" % (SUPPORT_BOT_TOKEN, method)
-    try:
-        if http_requests is not None:
-            response = http_requests.post(url, json=payload, timeout=timeout)
-            if not response.ok:
-                return None
-            return response.json()
-        import json as _json
-        import urllib.request as _urllib
-        data = _json.dumps(payload).encode("utf-8")
-        request = _urllib.Request(
-            url, data=data, headers={"Content-Type": "application/json"}
+def _support_all():
+    with _support_lock:
+        return {
+            cid: list(history)
+            for cid, history in chats.items()
+        }
+
+
+def _check_admin_key(key):
+    if not key or key != ADMIN_PANEL_KEY:
+        raise HTTPException(
+            status_code=403,
+            detail="Неверный ключ администратора.",
         )
-        with _urllib.urlopen(request, timeout=timeout) as response:
-            return _json.loads(response.read().decode("utf-8"))
-    except Exception:
-        return None
 
 
-def _support_poll_loop():
-    global _tg_offset
-    while True:
-        data = _tg_api(
-            "getUpdates",
-            {"offset": _tg_offset, "timeout": 25, "allowed_updates": ["message"]},
-            timeout=35,
-        )
-        if not data or not data.get("ok"):
-            time.sleep(3)
-            continue
-        for update in data.get("result") or []:
-            try:
-                _tg_offset = max(_tg_offset, int(update.get("update_id", 0)) + 1)
-            except Exception:
-                pass
-            message = update.get("message") or {}
-            reply = message.get("reply_to_message") or {}
-            text = (message.get("text") or "").strip()
-            if not text or not reply:
-                continue
-            chat_id = str((message.get("chat") or {}).get("id", ""))
-            if ADMIN_ID and chat_id != str(ADMIN_ID):
-                continue
-            marker = (reply.get("text") or "")
-            match = _SUPPORT_TAG_RE.search(marker)
-            if not match:
-                continue
-            _support_add(match.group(1), "admin", text)
+ADMIN_HTML = """<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Katya Admin - Поддержка</title>
+<style>
+:root{
+  --bg:#0a0c12; --card:#11151f; --card2:#181e2b; --border:#252d3f;
+  --text:#e9edf7; --muted:#8b94a9; --cyan:#22d3ee; --cyan2:#06b6d4;
+  --violet:#8b5cf6; --violet2:#7c3aed; --green:#34d399; --red:#fb7185;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; color:var(--text); background:
+    radial-gradient(900px 500px at 12% -10%, rgba(139,92,246,.18), transparent 60%),
+    radial-gradient(900px 500px at 95% 0%, rgba(34,211,238,.12), transparent 55%),
+    var(--bg);
+  font-family:"Segoe UI",Tahoma,Arial,sans-serif;
+}
+.topbar{
+  height:74px; display:flex; align-items:center; justify-content:space-between;
+  padding:0 18px; border-bottom:1px solid var(--border);
+  background:rgba(10,12,18,.82); backdrop-filter:blur(10px);
+}
+.brand{display:flex; align-items:center; gap:12px}
+.logo{
+  width:42px; height:42px; border-radius:13px; display:flex; align-items:center;
+  justify-content:center; font-weight:800; font-size:20px; color:#081018;
+  background:linear-gradient(135deg,var(--violet),var(--cyan));
+  box-shadow:0 10px 30px rgba(34,211,238,.22);
+}
+.title{font-weight:800; letter-spacing:.4px; font-size:16px}
+.title span{color:var(--cyan)}
+.sub{color:var(--muted); font-size:11px; margin-top:2px}
+.status{display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px}
+.dot{width:9px; height:9px; border-radius:50%; background:var(--green); box-shadow:0 0 14px rgba(52,211,153,.8)}
+.dot.off{background:var(--red); box-shadow:0 0 14px rgba(251,113,133,.75)}
+.layout{
+  display:grid; grid-template-columns:310px minmax(0,1fr);
+  gap:16px; padding:16px; height:calc(100vh - 74px);
+}
+.panel{
+  background:linear-gradient(180deg,rgba(24,30,43,.72),rgba(17,21,31,.92));
+  border:1px solid var(--border); border-radius:18px; overflow:hidden;
+  box-shadow:0 20px 60px rgba(0,0,0,.28);
+}
+.sidebar{display:flex; flex-direction:column; min-height:0}
+.sidebar-head{padding:15px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between}
+.sidebar-head b{font-size:13px; letter-spacing:.2px}
+.count{font-size:11px; color:var(--cyan); background:rgba(34,211,238,.1); border:1px solid rgba(34,211,238,.25); padding:2px 8px; border-radius:999px}
+.users{flex:1; overflow-y:auto; min-height:0}
+.user{
+  width:100%; display:flex; gap:10px; align-items:center; text-align:left;
+  background:transparent; border:0; border-bottom:1px solid rgba(37,45,63,.65);
+  padding:12px 14px; color:inherit; cursor:pointer; font:inherit;
+}
+.user:hover{background:rgba(24,30,43,.85)}
+.user.active{background:linear-gradient(90deg,rgba(34,211,238,.14),transparent); box-shadow:inset 3px 0 0 var(--cyan)}
+.avatar{
+  width:38px; height:38px; flex:0 0 auto; border-radius:12px; display:flex;
+  align-items:center; justify-content:center; font-weight:800; font-size:12px;
+  color:#081018; background:linear-gradient(135deg,var(--violet),var(--cyan));
+}
+.user-main{min-width:0; flex:1}
+.user-name{font-size:12px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.user-preview{font-size:11px; color:var(--muted); margin-top:3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+.user-time{font-size:10px; color:var(--muted); flex:0 0 auto}
+.chat{display:flex; flex-direction:column; min-height:0}
+.chat-head{padding:14px 18px; border-bottom:1px solid var(--border); display:flex; align-items:center; justify-content:space-between; gap:12px}
+.chat-title{font-size:13px; font-weight:700}
+.chat-id{font-size:11px; color:var(--muted); margin-top:3px}
+.pill{font-size:10px; color:var(--cyan); border:1px solid rgba(34,211,238,.28); background:rgba(34,211,238,.08); padding:3px 9px; border-radius:999px}
+.messages{
+  flex:1; min-height:0; overflow-y:auto; padding:20px; display:flex;
+  flex-direction:column; gap:10px;
+  background:radial-gradient(700px 300px at 50% 0%, rgba(139,92,246,.08), transparent 65%);
+}
+.row{display:flex; justify-content:flex-start}
+.row.mine{justify-content:flex-end}
+.bubble{max-width:72%; padding:10px 14px; border-radius:15px; animation:pop .18s ease-out}
+@keyframes pop{from{opacity:0; transform:translateY(4px)}to{opacity:1; transform:none}}
+.bubble-user{background:var(--card2); border:1px solid var(--border); border-bottom-left-radius:5px}
+.bubble-admin{background:linear-gradient(135deg,var(--violet),var(--violet2)); border-bottom-right-radius:5px; box-shadow:0 10px 24px rgba(124,58,237,.22)}
+.meta{font-size:10px; opacity:.72; margin-bottom:4px}
+.text{font-size:13px; line-height:1.5; white-space:pre-wrap; word-break:break-word}
+.reply{display:flex; gap:10px; padding:12px; border-top:1px solid var(--border); background:rgba(10,12,18,.45)}
+textarea{
+  flex:1; height:50px; resize:none; border-radius:12px; padding:11px 13px;
+  border:1px solid var(--border); background:var(--card2); color:var(--text);
+  font:inherit; font-size:13px; outline:none; transition:border-color .15s, box-shadow .15s;
+}
+textarea:focus{border-color:var(--cyan); box-shadow:0 0 0 3px rgba(34,211,238,.12)}
+.send{
+  border:0; border-radius:12px; padding:0 22px; font:inherit; font-weight:800;
+  background:linear-gradient(135deg,var(--cyan),var(--cyan2)); color:#081018;
+  cursor:pointer; transition:transform .08s, filter .15s;
+}
+.send:hover{filter:brightness(1.08)}
+.send:active{transform:translateY(1px)}
+.send:disabled{opacity:.45; cursor:default}
+.empty{padding:28px 18px; color:var(--muted); font-size:12px; text-align:center; line-height:1.6}
+.empty-chat{margin:auto; text-align:center; color:var(--muted); font-size:13px; line-height:1.7}
+.empty-chat b{display:block; color:var(--text); font-size:15px; margin-bottom:6px}
+.hint{font-size:10px; color:var(--muted); padding:0 14px 10px; text-align:right}
+@media (max-width:780px){
+  .layout{grid-template-columns:1fr; height:auto; min-height:calc(100vh - 74px)}
+  .sidebar{max-height:42vh}
+  .chat{height:62vh}
+  .bubble{max-width:86%}
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">K</div>
+    <div>
+      <div class="title">KATYA <span>ADMIN</span></div>
+      <div class="sub">Прямая поддержка покупателей</div>
+    </div>
+  </div>
+  <div class="status"><span id="dot" class="dot"></span><span id="statusText">подключение...</span></div>
+</header>
+
+<main class="layout">
+  <section class="panel sidebar">
+    <div class="sidebar-head"><b>Диалоги</b><span id="count" class="count">0</span></div>
+    <div id="users" class="users"><div class="empty">Загрузка...</div></div>
+  </section>
+
+  <section class="panel chat">
+    <div class="chat-head">
+      <div>
+        <div id="chatTitle" class="chat-title">Выберите диалог</div>
+        <div id="chatId" class="chat-id">здесь появится переписка покупателя</div>
+      </div>
+      <div class="pill">обновление 3 сек</div>
+    </div>
+    <div id="messages" class="messages">
+      <div class="empty-chat"><b>Пока тихо</b>Как только покупатель напишет в приложении,<br>диалог появится слева.</div>
+    </div>
+    <div class="reply">
+      <textarea id="reply" placeholder="Напишите ответ покупателю..." disabled></textarea>
+      <button id="send" class="send" disabled>Отправить</button>
+    </div>
+    <div class="hint">Enter - отправить, Shift+Enter - новая строка</div>
+  </section>
+</main>
+
+<script>
+const KEY = "__ADMIN_KEY__";
+let chats = {};
+let currentId = null;
+let firstLoad = true;
+
+const usersEl = document.getElementById("users");
+const countEl = document.getElementById("count");
+const messagesEl = document.getElementById("messages");
+const chatTitleEl = document.getElementById("chatTitle");
+const chatIdEl = document.getElementById("chatId");
+const replyEl = document.getElementById("reply");
+const sendEl = document.getElementById("send");
+const dotEl = document.getElementById("dot");
+const statusTextEl = document.getElementById("statusText");
+
+function esc(value){
+  return String(value == null ? "" : value).replace(/[&<>"']/g, function(ch){
+    return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];
+  });
+}
+
+function shortId(id){
+  return String(id || "").slice(0, 12);
+}
+
+function lastMessage(id){
+  const list = chats[id] || [];
+  return list.length ? list[list.length - 1] : null;
+}
+
+function renderUsers(){
+  const ids = Object.keys(chats).reverse();
+  countEl.textContent = String(ids.length);
+  if (!ids.length){
+    usersEl.innerHTML = '<div class="empty">Пока никто не написал.<br>Здесь появятся диалоги покупателей.</div>';
+    return;
+  }
+  usersEl.innerHTML = ids.map(function(id){
+    const last = lastMessage(id) || {};
+    const active = id === currentId ? " active" : "";
+    return '<button class="user' + active + '" data-id="' + esc(id) + '">' +
+      '<div class="avatar">' + esc(shortId(id).slice(0, 2).toUpperCase()) + '</div>' +
+      '<div class="user-main">' +
+        '<div class="user-name">Клиент #' + esc(shortId(id)) + '</div>' +
+        '<div class="user-preview">' + esc(last.text || "Нет сообщений") + '</div>' +
+      '</div>' +
+      '<div class="user-time">' + esc(last.time || "") + '</div>' +
+    '</button>';
+  }).join("");
+  Array.prototype.forEach.call(usersEl.querySelectorAll(".user"), function(button){
+    button.addEventListener("click", function(){
+      currentId = button.getAttribute("data-id");
+      firstLoad = true;
+      renderUsers();
+      renderChat();
+    });
+  });
+}
+
+function renderChat(){
+  if (!currentId || !chats[currentId]){
+    chatTitleEl.textContent = "Выберите диалог";
+    chatIdEl.textContent = "здесь появится переписка покупателя";
+    messagesEl.innerHTML = '<div class="empty-chat"><b>Пока тихо</b>Как только покупатель напишет в приложении,<br>диалог появится слева.</div>';
+    replyEl.disabled = true;
+    sendEl.disabled = true;
+    return;
+  }
+  const list = chats[currentId] || [];
+  chatTitleEl.textContent = "Клиент #" + shortId(currentId);
+  chatIdEl.textContent = "ID: " + currentId + " · сообщений: " + list.length;
+  replyEl.disabled = false;
+  sendEl.disabled = false;
+  const nearBottom = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 90;
+  if (!list.length){
+    messagesEl.innerHTML = '<div class="empty-chat"><b>Сообщений пока нет</b>Напишите первым.</div>';
+    return;
+  }
+  messagesEl.innerHTML = list.map(function(message){
+    const mine = message.sender === "admin";
+    return '<div class="row' + (mine ? " mine" : "") + '">' +
+      '<div class="bubble ' + (mine ? "bubble-admin" : "bubble-user") + '">' +
+        '<div class="meta">' + (mine ? "Вы" : "Покупатель") + " · " + esc(message.time || "") + '</div>' +
+        '<div class="text">' + esc(message.text || "") + '</div>' +
+      '</div>' +
+    '</div>';
+  }).join("");
+  if (firstLoad || nearBottom){
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+  }
+  firstLoad = false;
+}
+
+async function refresh(){
+  try{
+    const response = await fetch("/admin/data?key=" + encodeURIComponent(KEY), {cache:"no-store"});
+    if (!response.ok) throw new Error("bad status");
+    const data = await response.json();
+    chats = data.chats || {};
+    const ids = Object.keys(chats);
+    if (!currentId || !chats[currentId]){
+      currentId = ids.length ? ids[ids.length - 1] : null;
+      firstLoad = true;
+    }
+    renderUsers();
+    renderChat();
+    dotEl.className = "dot";
+    statusTextEl.textContent = "онлайн";
+  }catch(error){
+    dotEl.className = "dot off";
+    statusTextEl.textContent = "нет связи";
+  }
+}
+
+async function sendReply(){
+  const text = replyEl.value.trim();
+  if (!text || !currentId) return;
+  replyEl.value = "";
+  sendEl.disabled = true;
+  try{
+    const response = await fetch("/support/admin_reply", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({client_id: currentId, text: text, key: KEY})
+    });
+    if (!response.ok) throw new Error("send failed");
+    await refresh();
+  }catch(error){
+    replyEl.value = text;
+    statusTextEl.textContent = "не отправлено";
+  }finally{
+    sendEl.disabled = false;
+    replyEl.focus();
+  }
+}
+
+sendEl.addEventListener("click", sendReply);
+replyEl.addEventListener("keydown", function(event){
+  if (event.key === "Enter" && !event.shiftKey){
+    event.preventDefault();
+    sendReply();
+  }
+});
+
+refresh();
+setInterval(refresh, 3000);
+</script>
+</body>
+</html>"""
 
 
-if SUPPORT_BOT_TOKEN and ADMIN_ID:
-    threading.Thread(
-        target=_support_poll_loop,
-        daemon=True,
-        name="support-telegram-poll",
-    ).start()
+@app.get("/admin", response_class=HTMLResponse)
+def admin_panel(key: str = ""):
+    _check_admin_key(key)
+    return HTMLResponse(
+        content=ADMIN_HTML.replace("__ADMIN_KEY__", ADMIN_PANEL_KEY),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.get("/admin/data")
+def admin_data(key: str = ""):
+    _check_admin_key(key)
+    return {"chats": _support_all()}
 
 
 @app.post("/support/send")
 def support_send(request: SupportSendRequest):
-    cid = (request.client_id or "").strip()
+    cid = (request.client_id or "").strip()[:64]
     text = (request.text or "").strip()
     if not cid or not text:
         raise HTTPException(status_code=400, detail="Пустой client_id или текст.")
-    if not SUPPORT_BOT_TOKEN or not ADMIN_ID:
-        raise HTTPException(status_code=503, detail="Поддержка не настроена на сервере.")
-    name = (request.name or "").strip()[:100] or "Покупатель"
-    _support_add(cid, "client", text)
-    payload = {
-        "chat_id": ADMIN_ID,
-        "text": "[ID: %s] %s: %s" % (cid, name, text[:3500]),
-    }
-    data = _tg_api("sendMessage", payload)
-    if not data or not data.get("ok"):
-        raise HTTPException(
-            status_code=502,
-            detail="Не удалось отправить сообщение в Telegram.",
-        )
+    _support_add(cid, "user", text)
     return {"ok": True}
 
 
 @app.get("/support/messages")
 def support_messages(client_id: str = ""):
-    cid = (client_id or "").strip()
+    cid = (client_id or "").strip()[:64]
     if not cid:
         raise HTTPException(status_code=400, detail="Не указан client_id.")
-    return {"messages": _support_history(cid)}
+    return _support_history(cid)
+
+
+@app.post("/support/admin_reply")
+def support_admin_reply(request: AdminReplyRequest):
+    _check_admin_key(request.key)
+    cid = (request.client_id or "").strip()[:64]
+    text = (request.text or "").strip()
+    if not cid or not text:
+        raise HTTPException(status_code=400, detail="Пустой client_id или текст.")
+    _support_add(cid, "admin", text)
+    return {"ok": True}
 
 
 @app.get("/")

@@ -540,7 +540,7 @@ def open_pro_window():
 
 SUPPORT_ID_FILE = os.path.join(BASE_DIR, "support_id.txt")
 SUPPORT_TELEGRAM_HINT = (
-    "Нет связи с сервером. Напишите напрямую в Telegram: t.me"
+    "Нет связи с сервером. Напишите напрямую в Telegram: https://t.me"
 )
 _support_window = None
 
@@ -563,14 +563,6 @@ def get_support_client_id():
     return cid
 
 
-def get_support_name():
-    user = (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
-    pc = (os.environ.get("COMPUTERNAME") or "").strip()
-    if user and pc:
-        return "%s (%s)" % (user, pc)
-    return user or pc or "Покупатель"
-
-
 def _support_http(method, path, payload=None, timeout=8):
     base = ""
     try:
@@ -590,7 +582,15 @@ def _support_http(method, path, payload=None, timeout=8):
     )
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read().decode("utf-8", "replace")
-    return json.loads(body) if body.strip() else {}
+    return json.loads(body) if body.strip() else []
+
+
+def _support_messages_from(data):
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        return data.get("messages") or []
+    return []
 
 
 def open_support_window():
@@ -605,7 +605,6 @@ def open_support_window():
         pass
 
     cid = get_support_client_id()
-    name = get_support_name()
 
     win = tkinter.Toplevel(window)
     _support_window = win
@@ -711,19 +710,21 @@ def open_support_window():
         text = (message.get("text") or "").strip()
         if not text:
             return
-        try:
-            stamp = time.strftime(
-                "%H:%M", time.localtime(int(message.get("ts") or time.time()))
-            )
-        except Exception:
-            stamp = time.strftime("%H:%M")
+        stamp = (message.get("time") or "").strip()
+        if not stamp:
+            try:
+                stamp = time.strftime(
+                    "%H:%M", time.localtime(int(message.get("ts") or time.time()))
+                )
+            except Exception:
+                stamp = time.strftime("%H:%M")
         chat.config(state="normal")
         if sender == "admin":
             chat.insert(
                 tkinter.END, "Разработчик Кати  %s\n" % stamp, "dev_name"
             )
             chat.insert(tkinter.END, text + "\n\n", "dev_text")
-        elif sender == "client":
+        elif sender in ("user", "client"):
             chat.insert(tkinter.END, "Вы  %s\n" % stamp, "me_name")
             chat.insert(tkinter.END, text + "\n\n", "me_text")
         else:
@@ -768,7 +769,7 @@ def open_support_window():
         while not stopped.is_set():
             try:
                 data = _support_http("GET", fetch_path(), timeout=6)
-                messages = data.get("messages") or []
+                messages = _support_messages_from(data)
                 events.put(("messages", messages))
             except Exception:
                 events.put(("offline", None))
@@ -785,11 +786,11 @@ def open_support_window():
                 _support_http(
                     "POST",
                     "/support/send",
-                    {"client_id": cid, "name": name, "text": text},
+                    {"client_id": cid, "text": text},
                     timeout=10,
                 )
                 data = _support_http("GET", fetch_path(), timeout=6)
-                messages = data.get("messages") or []
+                messages = _support_messages_from(data)
                 events.put(("messages", messages))
             except Exception:
                 events.put(("offline", None))
