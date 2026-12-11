@@ -1,4 +1,14 @@
-# Катя v2.12 — Личный голосовой AI-помощник и игровой штурман для Windows
+<p align="center">
+  <a href="https://github.com/KachuaDev/Katya/releases/latest/download/Katya.exe">
+    <img src="https://img.shields.io/badge/%E2%AC%87%EF%B8%8F%20%D0%A1%D0%BA%D0%B0%D1%87%D0%B0%D1%82%D1%8C%20Katya.exe%20%D0%B4%D0%BB%D1%8F%20Windows-22d3ee?style=for-the-badge&logo=windows&logoColor=0a0c12" alt="Скачать Katya.exe для Windows">
+  </a>
+</p>
+
+**[⬇️ Скачать Katya.exe для Windows](https://github.com/KachuaDev/Katya/releases/latest/download/Katya.exe)** — без установки, для Windows 10/11
+
+---
+
+# Катя v2.13 — Личный голосовой AI-помощник и игровой штурман для Windows
 
 > **Катя** — это настольный AI-ассистент для Windows, который живёт в отдельном окне, слышит вас, видит экран, запускает игры и программы и помогает прямо в бою. Бесплатно работает на локальной модели через Ollama, а в **Pro** подключает быстрый облачный GigaChat.
 
