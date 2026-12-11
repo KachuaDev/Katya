@@ -1,9 +1,11 @@
 # -*- coding: cp1251 -*-
+import ctypes
 import datetime
 import email.utils
 import hashlib
 import os
 import queue
+import re
 import sys
 import tempfile
 import threading
@@ -166,6 +168,15 @@ music = MusicPlayer(BASE_DIR, scan_now=False)
 ui_queue = queue.Queue()
 speech_queue = queue.Queue()
 
+topmost_enabled = True
+auto_listen_enabled = True
+navigator_enabled = False
+window_hidden_for_shot = False
+user_minimized = False
+_listen_lock = threading.Lock()
+_last_navigator_tip = ""
+_last_navigator_at = 0.0
+
 
 def _speech_worker():
     while True:
@@ -314,6 +325,38 @@ pro_button = make_button(
     pady=8,
 )
 pro_button.pack(side="right", padx=(0, 12))
+
+topmost_button = make_button(
+    header,
+    "Поверх: ВКЛ",
+    lambda: toggle_topmost(),
+    "#1a2233",
+    CYAN,
+    "#223049",
+    font=(FONT, 9, "bold"),
+    padx=10,
+    pady=8,
+)
+topmost_button.pack(side="right", padx=(0, 8))
+
+
+def update_topmost_button():
+    if topmost_enabled:
+        topmost_button.config(text="Поверх: ВКЛ", fg=CYAN, bg="#1a2233", activebackground="#223049")
+    else:
+        topmost_button.config(text="Поверх: ВЫКЛ", fg=MUTED, bg="#1a1d24", activebackground="#252a33")
+
+
+def toggle_topmost():
+    global topmost_enabled
+    topmost_enabled = not topmost_enabled
+    try:
+        window.attributes("-topmost", bool(topmost_enabled))
+    except Exception:
+        pass
+    update_topmost_button()
+    state = "включено" if topmost_enabled else "выключено"
+    add_message("Система", "Окно поверх других: %s." % state)
 
 
 def update_pro_button():
@@ -536,6 +579,58 @@ chat_box.tag_configure(
 )
 
 
+def _is_window_visible():
+    try:
+        return window.state() != "iconic" and bool(window.winfo_viewable())
+    except Exception:
+        return False
+
+
+def hide_window_for_screenshot():
+    # Скрывает окно перед скриншотом, чтобы Катя не попала в кадр.
+    global window_hidden_for_shot, user_minimized
+    try:
+        user_minimized = (window.state() == "iconic")
+    except Exception:
+        user_minimized = False
+    if user_minimized:
+        window_hidden_for_shot = False
+        return False
+    window_hidden_for_shot = True
+    try:
+        window.withdraw()
+        window.update_idletasks()
+        window.update()
+    except Exception:
+        pass
+    time.sleep(0.2)
+    return True
+
+
+def restore_window_after_screenshot():
+    # Возвращает окно после скриншота, если пользователь его не сворачивал.
+    global window_hidden_for_shot
+    if not window_hidden_for_shot:
+        return
+    window_hidden_for_shot = False
+    if user_minimized:
+        return
+    try:
+        window.deiconify()
+        window.attributes("-topmost", bool(topmost_enabled))
+    except Exception:
+        pass
+
+
+def safe_take_screenshot(shot_path):
+    hide_window_for_screenshot()
+    try:
+        eye.take_screenshot(shot_path)
+        return shot_path
+    finally:
+        restore_window_after_screenshot()
+
+
 def _add_message_ui(sender, text):
     stamp = time.strftime("%H:%M")
     tags = {
@@ -718,8 +813,40 @@ def handle_music_command(user_text):
     return "Могу включить музыку из папки music рядом с программой. Скажи: \"включи музыку\"."
 
 
-def process_command(user_text):
+def _normalize_text(text):
+    return re.sub(r"\s+", " ", (text or "").strip().lower().replace("ё", "е"))
+
+
+def handle_navigator_command(user_text):
+    low = _normalize_text(user_text)
+    if "штурман" not in low:
+        return None
+    if any(w in low for w in ("включ", "запуст", "вруби", "активир")):
+        toggle_navigator(force=True)
+        return "__handled__"
+    if any(w in low for w in ("выключ", "останов", "отключ", "выруби", "хватит")):
+        toggle_navigator(force=False)
+        return "__handled__"
+    return None
+
+
+def extract_wake_command(text):
+    raw = (text or "").strip()
+    low = raw.lower().replace("ё", "е")
+    match = re.search(r"\bкат(я|ю|е|ь|ей)\b", low)
+    if not match:
+        return None
+    command = (raw[:match.start()] + " " + raw[match.end():]).strip(" ,.!?:;-—")
+    command = re.sub(r"^(слушай|эй|алло|привет)\b[\s,!.:-]*", "", command, flags=re.IGNORECASE).strip(" ,.!?:;-—")
+    return command
+
+
+def process_command(user_text, from_voice=False):
     add_message("Ты", user_text)
+
+    nav_answer = handle_navigator_command(user_text)
+    if nav_answer is not None:
+        return
 
     music_answer = handle_music_command(user_text)
     if music_answer is not None:
@@ -754,21 +881,177 @@ def start_katya():
     add_message("Система", "Смотрю на экран и думаю...")
     shot_path = os.path.join(tempfile.gettempdir(), "katya_eye.jpg")
     try:
-        eye.take_screenshot(shot_path)
+        safe_take_screenshot(shot_path)
     except Exception:
         shot_path = os.path.join(tempfile.gettempdir(), "eye_test.jpg")
-    answer = brain.check_fight(shot_path)
+    try:
+        answer = brain.check_fight(shot_path)
+    except Exception:
+        answer = "Не получилось проанализировать экран."
+    upper = (answer or "").strip().upper()
+    if upper.startswith("ПАУЗА"):
+        add_message("Катя", "Похоже, игра свёрнута или пауза.")
+        say_text("Похоже, игра на паузе.")
+        return
+    if upper.startswith("СПРОСИ_ИГРУ"):
+        add_message("Катя", "Во что ты играешь? Напиши или скажи название игры.")
+        say_text("Во что ты играешь? Скажи название игры.")
+        ask_game_name_async()
+        return
     add_message("Катя", answer)
     say_text(answer)
 
 
 def talk_katya():
-    add_message("Система", "Слушаю микрофон...")
-    question = ear.listen()
-    if question:
-        process_command(question)
-    else:
-        add_message("Катя", "Не расслышала, попробуй ещё раз.")
+    if not _listen_lock.acquire(blocking=False):
+        add_message("Система", "Микрофон уже слушает.")
+        return
+    try:
+        add_message("Система", "Слушаю микрофон...")
+        set_status("слушаю", YELLOW)
+        question = ear.listen()
+        if question:
+            set_status("думаю", CYAN)
+            process_command(question, from_voice=True)
+            set_status("на связи", GREEN)
+        else:
+            add_message("Катя", "Не расслышала, попробуй ещё раз.")
+            set_status("на связи", GREEN)
+    finally:
+        _listen_lock.release()
+
+
+def ask_game_name_async():
+    def worker():
+        if not _listen_lock.acquire(blocking=False):
+            return
+        try:
+            set_status("жду название игры", YELLOW)
+            name = ear.listen()
+            if name:
+                clean = extract_wake_command(name)
+                if clean:
+                    name = clean
+                brain.set_game(name)
+                add_message("Катя", "Запомнила игру: %s." % brain.current_game)
+                say_text("Запомнила. Игра: %s." % brain.current_game)
+            else:
+                add_message("Катя", "Не расслышала название игры. Напиши его в чат.")
+            set_status("на связи", GREEN)
+        finally:
+            _listen_lock.release()
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def wake_word_loop():
+    while True:
+        try:
+            if not auto_listen_enabled:
+                time.sleep(0.4)
+                continue
+            if not _listen_lock.acquire(blocking=False):
+                time.sleep(0.3)
+                continue
+            try:
+                if not auto_listen_enabled:
+                    time.sleep(0.2)
+                    continue
+                phrase = ear.listen()
+            finally:
+                _listen_lock.release()
+            if not phrase:
+                continue
+            low = phrase.lower().replace("ё", "е")
+            if "кат" not in low:
+                continue
+            command = extract_wake_command(phrase)
+            if command is None:
+                continue
+            if not command:
+                add_message("Катя", "Слушаю!")
+                say_text("Слушаю!")
+                if not _listen_lock.acquire(blocking=False):
+                    continue
+                try:
+                    set_status("слушаю", YELLOW)
+                    follow = ear.listen()
+                finally:
+                    _listen_lock.release()
+                if follow:
+                    set_status("думаю", CYAN)
+                    process_command(follow, from_voice=True)
+                    set_status("на связи", GREEN)
+                else:
+                    add_message("Катя", "Не расслышала команду.")
+                    set_status("на связи", GREEN)
+                continue
+            set_status("думаю", CYAN)
+            process_command(command, from_voice=True)
+            set_status("на связи", GREEN)
+        except Exception:
+            time.sleep(0.5)
+
+
+def navigator_loop():
+    global _last_navigator_tip, _last_navigator_at
+    while True:
+        try:
+            if not navigator_enabled:
+                time.sleep(1.0)
+                continue
+            now = time.time()
+            wait_for = 4.0 - (now - _last_navigator_at)
+            if wait_for > 0:
+                time.sleep(min(wait_for, 0.4))
+                continue
+            _last_navigator_at = time.time()
+            if not navigator_enabled:
+                continue
+            shot_path = os.path.join(tempfile.gettempdir(), "katya_nav.jpg")
+            try:
+                safe_take_screenshot(shot_path)
+            except Exception:
+                continue
+            try:
+                answer = brain.check_fight(shot_path)
+            except Exception:
+                continue
+            text = (answer or "").strip()
+            if not text:
+                continue
+            upper = text.upper()
+            if upper.startswith("ПАУЗА"):
+                continue
+            if upper.startswith("СПРОСИ_ИГРУ"):
+                if _last_navigator_tip != "СПРОСИ_ИГРУ":
+                    _last_navigator_tip = "СПРОСИ_ИГРУ"
+                    add_message("Катя", "Во что ты играешь? Назови игру, и я подскажу лучше.")
+                    say_text("Во что ты играешь?")
+                    ask_game_name_async()
+                continue
+            if text == _last_navigator_tip:
+                continue
+            _last_navigator_tip = text
+            add_message("Катя", "[Штурман] " + text)
+            say_text(text)
+        except Exception:
+            time.sleep(1.0)
+
+
+def hotkey_loop():
+    # Глобальная горячая клавиша F8 (работает даже поверх игры)
+    vk_f8 = 0x77
+    was_down = False
+    while True:
+        try:
+            down = bool(ctypes.windll.user32.GetAsyncKeyState(vk_f8) & 0x8000)
+            if down and not was_down:
+                window.after(0, hide_or_show_window)
+            was_down = down
+        except Exception:
+            pass
+        time.sleep(0.05)
 
 
 def watch_music():
@@ -848,6 +1131,96 @@ send_button = make_button(
     pady=12,
 )
 send_button.pack(side="right")
+
+toggles = tkinter.Frame(window, bg=BG)
+toggles.pack(fill="x", padx=18, pady=(0, 8))
+
+auto_listen_button = make_button(
+    toggles,
+    "Авто-слух: ВКЛ",
+    lambda: toggle_auto_listen(),
+    "#1a2233",
+    GREEN,
+    "#223049",
+    font=(FONT, 9, "bold"),
+    padx=10,
+    pady=8,
+)
+auto_listen_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+navigator_button = make_button(
+    toggles,
+    "Штурман: ВЫКЛ",
+    lambda: toggle_navigator(),
+    "#1a1d24",
+    MUTED,
+    "#252a33",
+    font=(FONT, 9, "bold"),
+    padx=10,
+    pady=8,
+)
+navigator_button.pack(side="left", fill="x", expand=True, padx=(6, 0))
+
+
+def update_auto_listen_button():
+    if auto_listen_enabled:
+        auto_listen_button.config(text="Авто-слух: ВКЛ", fg=GREEN, bg="#1a2233", activebackground="#223049")
+    else:
+        auto_listen_button.config(text="Авто-слух: ВЫКЛ", fg=MUTED, bg="#1a1d24", activebackground="#252a33")
+
+
+def toggle_auto_listen(silent=False):
+    global auto_listen_enabled
+    auto_listen_enabled = not auto_listen_enabled
+    update_auto_listen_button()
+    if not silent:
+        state = "включён" if auto_listen_enabled else "выключен"
+        add_message("Система", "Авто-слух: %s." % state)
+
+
+def update_navigator_button():
+    if navigator_enabled:
+        navigator_button.config(text="Штурман: ВКЛ", fg="#ffd6a6", bg="#3a2412", activebackground="#4a2f18")
+    else:
+        navigator_button.config(text="Штурман: ВЫКЛ", fg=MUTED, bg="#1a1d24", activebackground="#252a33")
+
+
+def toggle_navigator(force=None, silent=False):
+    global navigator_enabled, _last_navigator_tip
+    new_state = (not navigator_enabled) if force is None else bool(force)
+    if new_state == navigator_enabled:
+        if not silent:
+            add_message("Система", "Штурман уже %s." % ("включён" if navigator_enabled else "выключен"))
+        return
+    navigator_enabled = new_state
+    _last_navigator_tip = ""
+    update_navigator_button()
+    if not silent:
+        if navigator_enabled:
+            add_message("Система", "Игровой штурман включён: смотрю экран каждые 4 секунды.")
+            say_text("Штурман включён.")
+        else:
+            add_message("Система", "Игровой штурман выключен.")
+            say_text("Штурман выключен.")
+
+
+def hide_or_show_window():
+    try:
+        state = window.state()
+    except Exception:
+        state = "normal"
+    try:
+        if state == "iconic" or not window.winfo_viewable():
+            window.deiconify()
+            window.after(50, lambda: (window.lift(), window.attributes("-topmost", bool(topmost_enabled)), window.focus_force()))
+        else:
+            window.iconify()
+    except Exception:
+        try:
+            window.deiconify()
+        except Exception:
+            pass
+
 
 actions = tkinter.Frame(window, bg=BG)
 actions.pack(fill="x", padx=18, pady=(0, 10))
@@ -950,12 +1323,12 @@ btn_stop.pack(side="left", fill="x", expand=True, padx=3)
 footer = tkinter.Frame(window, bg=BG)
 footer.pack(fill="x", padx=18, pady=(0, 12))
 tkinter.Label(
-    footer,
-    text="Enter - отправить  |  музыка из папки music",
-    bg=BG,
-    fg=MUTED,
-    font=(FONT, 8),
-).pack(side="left")
+        footer,
+        text="Enter - отправить  |  F8 - скрыть/показать  |  \"Катя\" - голосовая команда",
+        bg=BG,
+        fg=MUTED,
+        font=(FONT, 8),
+    ).pack(side="left")
 tkinter.Label(
     footer,
     text="модель: " + opt.model_name,
@@ -974,6 +1347,28 @@ def on_close():
 
 
 window.protocol("WM_DELETE_WINDOW", on_close)
+
+
+def _on_minimize(event):
+    global user_minimized
+    try:
+        if event.widget == window and window.state() == "iconic":
+            user_minimized = True
+    except Exception:
+        pass
+
+
+def _on_restore(event):
+    global user_minimized
+    try:
+        if event.widget == window and window.state() != "iconic":
+            user_minimized = False
+    except Exception:
+        pass
+
+
+window.bind("<Unmap>", _on_minimize)
+window.bind("<Map>", _on_restore)
 
 
 def check_queue():
@@ -1003,5 +1398,11 @@ update_pro_button()
 update_music_ui()
 watch_music()
 check_queue()
+update_topmost_button()
+update_auto_listen_button()
+update_navigator_button()
+threading.Thread(target=wake_word_loop, daemon=True).start()
+threading.Thread(target=navigator_loop, daemon=True).start()
+threading.Thread(target=hotkey_loop, daemon=True).start()
 entry_box.focus_set()
 window.mainloop()
