@@ -3,6 +3,7 @@ import ctypes
 import datetime
 import email.utils
 import hashlib
+import json
 import os
 import queue
 import re
@@ -11,7 +12,10 @@ import tempfile
 import threading
 import time
 import tkinter
+import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 import webbrowser
 
 from PIL import Image, ImageTk, ImageEnhance
@@ -340,6 +344,19 @@ pro_button = make_button(
 )
 pro_button.pack(side="right", padx=(0, 12))
 
+support_button = make_button(
+    header,
+    "Поддержка",
+    lambda: open_support_window(),
+    CARD_2,
+    CYAN,
+    "#223049",
+    font=(FONT, 9, "bold"),
+    padx=9,
+    pady=8,
+)
+support_button.pack(side="right", padx=(0, 8))
+
 topmost_button = make_button(
     header,
     "Поверх: ВКЛ",
@@ -519,6 +536,318 @@ def open_pro_window():
     activate_button.pack(fill="x", padx=18, pady=(8, 10))
     key_entry.bind("<Return>", lambda _e: activate())
     key_entry.focus_set()
+
+
+SUPPORT_ID_FILE = os.path.join(BASE_DIR, "support_id.txt")
+SUPPORT_TELEGRAM_HINT = (
+    "Нет связи с сервером. Напишите напрямую в Telegram: t.me"
+)
+_support_window = None
+
+
+def get_support_client_id():
+    try:
+        if os.path.exists(SUPPORT_ID_FILE):
+            with open(SUPPORT_ID_FILE, "r", encoding="utf-8") as handle:
+                cid = (handle.read() or "").strip()
+            if cid and len(cid) <= 64:
+                return cid
+    except Exception:
+        pass
+    cid = uuid.uuid4().hex[:8]
+    try:
+        with open(SUPPORT_ID_FILE, "w", encoding="utf-8") as handle:
+            handle.write(cid)
+    except Exception:
+        pass
+    return cid
+
+
+def get_support_name():
+    user = (os.environ.get("USERNAME") or os.environ.get("USER") or "").strip()
+    pc = (os.environ.get("COMPUTERNAME") or "").strip()
+    if user and pc:
+        return "%s (%s)" % (user, pc)
+    return user or pc or "Покупатель"
+
+
+def _support_http(method, path, payload=None, timeout=8):
+    base = ""
+    try:
+        base = brain._ensure_server_url() or ""
+    except Exception:
+        base = ""
+    base = (base or "").strip().rstrip("/")
+    if not base:
+        raise RuntimeError("support server url is not available")
+    headers = {"User-Agent": "Katya/2.12"}
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    request = urllib.request.Request(
+        base + path, data=data, headers=headers, method=method
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        body = response.read().decode("utf-8", "replace")
+    return json.loads(body) if body.strip() else {}
+
+
+def open_support_window():
+    global _support_window
+
+    try:
+        if _support_window is not None and _support_window.winfo_exists():
+            _support_window.deiconify()
+            _support_window.lift()
+            return
+    except Exception:
+        pass
+
+    cid = get_support_client_id()
+    name = get_support_name()
+
+    win = tkinter.Toplevel(window)
+    _support_window = win
+    win.title("Поддержка")
+    win.configure(bg=BG)
+    win.geometry("400x480")
+    win.resizable(False, False)
+    win.transient(window)
+    try:
+        win.grab_set()
+    except Exception:
+        pass
+
+    header_card = tkinter.Frame(
+        win,
+        bg=CARD,
+        highlightbackground=BORDER,
+        highlightthickness=1,
+        bd=0,
+    )
+    header_card.pack(fill="x", padx=12, pady=(12, 8))
+    tkinter.Label(
+        header_card,
+        text="Поддержка",
+        bg=CARD,
+        fg=CYAN,
+        font=(FONT, 13, "bold"),
+    ).pack(anchor="w", padx=12, pady=(10, 0))
+    tkinter.Label(
+        header_card,
+        text="Разработчик Кати отвечает здесь",
+        bg=CARD,
+        fg=MUTED,
+        font=(FONT, 9),
+    ).pack(anchor="w", padx=12, pady=(0, 10))
+
+    chat_wrap = tkinter.Frame(
+        win,
+        bg=CARD,
+        highlightbackground=BORDER,
+        highlightthickness=1,
+        bd=0,
+    )
+    chat_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+
+    scroll = tkinter.Scrollbar(chat_wrap, bg=CARD, troughcolor=CARD, bd=0)
+    scroll.pack(side="right", fill="y")
+
+    chat = tkinter.Text(
+        chat_wrap,
+        bg=CARD,
+        fg=TEXT,
+        insertbackground=TEXT,
+        font=(FONT, 10),
+        relief="flat",
+        bd=0,
+        wrap="word",
+        padx=10,
+        pady=8,
+        yscrollcommand=scroll.set,
+        state="disabled",
+        cursor="arrow",
+    )
+    chat.pack(side="left", fill="both", expand=True)
+    scroll.config(command=chat.yview)
+
+    chat.tag_config("me_name", foreground=CYAN, font=(FONT, 9, "bold"))
+    chat.tag_config("me_text", foreground=TEXT, font=(FONT, 10), spacing3=8)
+    chat.tag_config("dev_name", foreground=PINK, font=(FONT, 9, "bold"))
+    chat.tag_config("dev_text", foreground=TEXT, font=(FONT, 10), spacing3=8)
+    chat.tag_config("hint", foreground=YELLOW, font=(FONT, 9, "italic"))
+
+    input_wrap = tkinter.Frame(win, bg=BG)
+    input_wrap.pack(fill="x", padx=12, pady=(0, 12))
+
+    entry = tkinter.Entry(
+        input_wrap,
+        bg=CARD_2,
+        fg=TEXT,
+        insertbackground=TEXT,
+        font=(FONT, 10),
+        relief="flat",
+        bd=0,
+    )
+    entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 8))
+
+    rendered = [0]
+    offline = [False]
+    stopped = threading.Event()
+    events = queue.Queue()
+
+    def append_hint(text):
+        try:
+            chat.config(state="normal")
+            chat.insert(tkinter.END, text + "\n\n", "hint")
+            chat.config(state="disabled")
+            chat.see(tkinter.END)
+        except Exception:
+            pass
+
+    def append_message(message):
+        sender = message.get("sender")
+        text = (message.get("text") or "").strip()
+        if not text:
+            return
+        try:
+            stamp = time.strftime(
+                "%H:%M", time.localtime(int(message.get("ts") or time.time()))
+            )
+        except Exception:
+            stamp = time.strftime("%H:%M")
+        chat.config(state="normal")
+        if sender == "admin":
+            chat.insert(
+                tkinter.END, "Разработчик Кати  %s\n" % stamp, "dev_name"
+            )
+            chat.insert(tkinter.END, text + "\n\n", "dev_text")
+        elif sender == "client":
+            chat.insert(tkinter.END, "Вы  %s\n" % stamp, "me_name")
+            chat.insert(tkinter.END, text + "\n\n", "me_text")
+        else:
+            chat.insert(tkinter.END, text + "\n\n", "hint")
+        chat.config(state="disabled")
+        chat.see(tkinter.END)
+
+    def set_offline():
+        if offline[0]:
+            return
+        offline[0] = True
+        append_hint(SUPPORT_TELEGRAM_HINT)
+
+    def set_online():
+        if not offline[0]:
+            return
+        offline[0] = False
+        append_hint("Связь с сервером восстановлена.")
+
+    def apply_messages(messages):
+        if len(messages) < rendered[0]:
+            rendered[0] = 0
+            try:
+                chat.config(state="normal")
+                chat.delete("1.0", tkinter.END)
+                chat.config(state="disabled")
+            except Exception:
+                pass
+        if len(messages) > rendered[0]:
+            for message in messages[rendered[0]:]:
+                append_message(message)
+            rendered[0] = len(messages)
+
+    def handle_ok(messages):
+        set_online()
+        apply_messages(messages)
+
+    def fetch_path():
+        return "/support/messages?" + urllib.parse.urlencode({"client_id": cid})
+
+    def poll_loop():
+        while not stopped.is_set():
+            try:
+                data = _support_http("GET", fetch_path(), timeout=6)
+                messages = data.get("messages") or []
+                events.put(("messages", messages))
+            except Exception:
+                events.put(("offline", None))
+            stopped.wait(3)
+
+    def send_message():
+        text = entry.get().strip()
+        if not text:
+            return
+        entry.delete(0, tkinter.END)
+
+        def worker():
+            try:
+                _support_http(
+                    "POST",
+                    "/support/send",
+                    {"client_id": cid, "name": name, "text": text},
+                    timeout=10,
+                )
+                data = _support_http("GET", fetch_path(), timeout=6)
+                messages = data.get("messages") or []
+                events.put(("messages", messages))
+            except Exception:
+                events.put(("offline", None))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def pump_events():
+        if stopped.is_set():
+            return
+        try:
+            while True:
+                kind, payload = events.get_nowait()
+                if kind == "messages":
+                    handle_ok(payload)
+                elif kind == "offline":
+                    set_offline()
+        except queue.Empty:
+            pass
+        try:
+            win.after(250, pump_events)
+        except Exception:
+            pass
+
+    send_button = make_button(
+        input_wrap,
+        "Отправить",
+        send_message,
+        CYAN,
+        DARK_TEXT,
+        CYAN_HOVER,
+        font=(FONT, 9, "bold"),
+        padx=12,
+        pady=8,
+    )
+    send_button.pack(side="right")
+
+    def close_window():
+        stopped.set()
+        try:
+            win.grab_release()
+        except Exception:
+            pass
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        global _support_window
+        _support_window = None
+
+    win.protocol("WM_DELETE_WINDOW", close_window)
+    entry.bind("<Return>", lambda _e: send_message())
+    entry.focus_set()
+
+    append_hint(
+        "Здравствуйте! Напишите вопрос - разработчик Кати ответит здесь."
+    )
+    pump_events()
+    threading.Thread(target=poll_loop, daemon=True).start()
 
 
 def set_status(text, color):
