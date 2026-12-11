@@ -1,9 +1,7 @@
 # -*- coding: cp1251 -*-
+import gc
 import os
 import tempfile
-
-import mss
-from PIL import Image
 
 
 class ScreenEye:
@@ -16,10 +14,29 @@ class ScreenEye:
         save_dir = os.path.dirname(save_path)
         if save_dir:
             os.makedirs(save_dir, exist_ok=True)
+        import mss
+        from PIL import Image
         with mss.mss() as sct:
             shot = sct.grab(sct.monitors[1])
             picture = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
-            small_img = picture.resize(self.target_size)
-            small_img.save(save_path)
+            try:
+                width, height = picture.size
+                max_width = 800
+                if width > max_width:
+                    new_height = max(1, int(height * (max_width / float(width))))
+                    picture = picture.resize((max_width, new_height), Image.LANCZOS)
+                picture.save(
+                    save_path,
+                    format="JPEG",
+                    quality=65,
+                    optimize=True,
+                )
+            finally:
+                try:
+                    picture.close()
+                except Exception:
+                    pass
+                del picture
+                gc.collect()
         print("Скриншот сохранён:", save_path)
         return save_path

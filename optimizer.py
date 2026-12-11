@@ -1,9 +1,17 @@
 # -*- coding: cp1251 -*-
-import psutil
+
+
 class Optimizer:
     def __init__(self):
-        self.ram_gb = round(psutil.virtual_memory().total / (1024 ** 3), 1)
+        self.ram_gb = self._detect_ram_gb()
         self.model_name = "qwen3-vl:4b"
+
+    def _detect_ram_gb(self):
+        try:
+            import psutil
+            return round(psutil.virtual_memory().total / (1024 ** 3), 1)
+        except Exception:
+            return 8.0
 
     def check_ram(self):
         print("Твоя память:", self.ram_gb, "ГБ")

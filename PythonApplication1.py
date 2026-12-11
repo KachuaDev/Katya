@@ -2,6 +2,7 @@
 import ctypes
 import datetime
 import email.utils
+import gc
 import hashlib
 import json
 import os
@@ -196,15 +197,35 @@ _last_navigator_tip = ""
 _last_navigator_at = 0.0
 
 
+_speaking = threading.Event()
+
+
 def _speech_worker():
     while True:
-        text = speech_queue.get()
-        if text is None:
+        item = speech_queue.get()
+        if item is None:
             return
+        text = item
+        done = None
+        if isinstance(item, tuple):
+            text, done = item
         try:
+            _speaking.set()
             mouth.say(text)
         except Exception:
             pass
+        finally:
+            # Если в очереди ещё есть речь, флаг останется логически активным
+            # на следующей итерации; здесь сбрасываем после текущей фразы.
+            if speech_queue.empty():
+                _speaking.clear()
+            if done is not None:
+                try:
+                    done.set()
+                except Exception:
+                    pass
+            if speech_queue.empty():
+                _speaking.clear()
 
 
 threading.Thread(target=_speech_worker, daemon=True).start()
@@ -227,6 +248,19 @@ threading.Thread(target=_background_init, daemon=True).start()
 
 def _warm_up():
     try:
+        # На слабых ПК не греем локальную Ollama, чтобы не грузить CPU/RAM.
+        if opt.ram_gb < 8:
+            return
+        if ollama is None:
+            return
+        # Если Ollama не запущена, не тратим ресурсы на прогрев.
+        try:
+            import urllib.request as _url
+            req = _url.Request("http://127.0.0.1:11434/api/tags", method="GET")
+            with _url.urlopen(req, timeout=1.5):
+                pass
+        except Exception:
+            return
         brain.warm_up()
     except Exception:
         pass
@@ -357,25 +391,22 @@ support_button = make_button(
 )
 support_button.pack(side="right", padx=(0, 8))
 
-topmost_button = make_button(
-    header,
-    "Поверх: ВКЛ",
-    lambda: toggle_topmost(),
-    "#1a2233",
-    CYAN,
-    "#223049",
-    font=(FONT, 9, "bold"),
-    padx=10,
-    pady=8,
-)
-topmost_button.pack(side="right", padx=(0, 8))
-
 
 def update_topmost_button():
     if topmost_enabled:
-        topmost_button.config(text="Поверх: ВКЛ", fg=CYAN, bg="#1a2233", activebackground="#223049")
+        topmost_button.config(
+            text="Поверх окон: ВКЛ",
+            fg=DARK_TEXT,
+            bg=CYAN,
+            activebackground=CYAN_HOVER,
+        )
     else:
-        topmost_button.config(text="Поверх: ВЫКЛ", fg=MUTED, bg="#1a1d24", activebackground="#252a33")
+        topmost_button.config(
+            text="Поверх окон: ВЫКЛ",
+            fg="#ffd6a6",
+            bg="#3a2412",
+            activebackground="#4a2f18",
+        )
 
 
 def toggle_topmost():
@@ -948,7 +979,7 @@ def hide_window_for_screenshot():
         window.update()
     except Exception:
         pass
-    time.sleep(0.2)
+    time.sleep(0.15)
     return True
 
 
@@ -962,6 +993,7 @@ def restore_window_after_screenshot():
         return
     try:
         window.deiconify()
+        window.lift()
         window.attributes("-topmost", bool(topmost_enabled))
     except Exception:
         pass
@@ -974,6 +1006,10 @@ def safe_take_screenshot(shot_path):
         return shot_path
     finally:
         restore_window_after_screenshot()
+        try:
+            gc.collect()
+        except Exception:
+            pass
 
 
 def _add_message_ui(sender, text):
@@ -994,8 +1030,13 @@ def add_message(sender, text):
     ui_queue.put(("chat", sender, text))
 
 
-def say_text(text):
-    ui_queue.put(("say", text))
+def say_text(text, wait=False):
+    if not wait:
+        ui_queue.put(("say", text))
+        return
+    done = threading.Event()
+    speech_queue.put((text, done))
+    done.wait(timeout=30)
 
 
 def update_music_ui():
@@ -1252,9 +1293,12 @@ def talk_katya():
         add_message("Система", "Микрофон уже слушает.")
         return
     try:
+        # Не слушаем, пока Катя сама говорит.
+        while _is_speaking():
+            time.sleep(0.1)
         add_message("Система", "Слушаю микрофон...")
-        set_status("слушаю", YELLOW)
-        question = ear.listen()
+        set_status("слушаю...", CYAN)
+        question = ear.listen(seconds=5)
         if question:
             set_status("думаю", CYAN)
             process_command(question, from_voice=True)
@@ -1271,8 +1315,10 @@ def ask_game_name_async():
         if not _listen_lock.acquire(blocking=False):
             return
         try:
+            while _is_speaking():
+                time.sleep(0.1)
             set_status("жду название игры", YELLOW)
-            name = ear.listen()
+            name = ear.listen(seconds=5)
             if name:
                 clean = extract_wake_command(name)
                 if clean:
@@ -1289,20 +1335,48 @@ def ask_game_name_async():
     threading.Thread(target=worker, daemon=True).start()
 
 
+def _show_window_for_voice():
+    def _ui():
+        global user_minimized
+        try:
+            user_minimized = False
+            window.deiconify()
+            window.lift()
+            window.attributes("-topmost", bool(topmost_enabled))
+            window.focus_force()
+        except Exception:
+            pass
+    try:
+        window.after(0, _ui)
+    except Exception:
+        pass
+
+
+def _is_speaking():
+    try:
+        return _speaking.is_set() or (not speech_queue.empty())
+    except Exception:
+        return False
+
+
 def wake_word_loop():
     while True:
         try:
             if not auto_listen_enabled:
-                time.sleep(0.4)
+                time.sleep(0.25)
+                continue
+            if _is_speaking():
+                time.sleep(0.15)
                 continue
             if not _listen_lock.acquire(blocking=False):
-                time.sleep(0.3)
+                time.sleep(0.1)
                 continue
             try:
-                if not auto_listen_enabled:
-                    time.sleep(0.2)
+                if not auto_listen_enabled or _is_speaking():
+                    time.sleep(0.1)
                     continue
-                phrase = ear.listen()
+                # Короткое окно прослушивания для быстрой реакции на имя.
+                phrase = ear.listen(seconds=2)
             finally:
                 _listen_lock.release()
             if not phrase:
@@ -1313,14 +1387,20 @@ def wake_word_loop():
             command = extract_wake_command(phrase)
             if command is None:
                 continue
+
+            # Мгновенная реакция: показываем окно и статус.
+            _show_window_for_voice()
+            set_status("слушаю...", CYAN)
+
             if not command:
-                add_message("Катя", "Слушаю!")
-                say_text("Слушаю!")
+                add_message("Катя", "Да!")
+                # Говорим коротко и ждём окончания, чтобы не услышать саму себя.
+                say_text("Да!", wait=True)
                 if not _listen_lock.acquire(blocking=False):
                     continue
                 try:
-                    set_status("слушаю", YELLOW)
-                    follow = ear.listen()
+                    set_status("слушаю...", CYAN)
+                    follow = ear.listen(seconds=5)
                 finally:
                     _listen_lock.release()
                 if follow:
@@ -1331,11 +1411,13 @@ def wake_word_loop():
                     add_message("Катя", "Не расслышала команду.")
                     set_status("на связи", GREEN)
                 continue
+
+            # Команда сказана слитно с именем — выполняем сразу.
             set_status("думаю", CYAN)
             process_command(command, from_voice=True)
             set_status("на связи", GREEN)
         except Exception:
-            time.sleep(0.5)
+            time.sleep(0.2)
 
 
 def navigator_loop():
@@ -1380,6 +1462,10 @@ def navigator_loop():
             _last_navigator_tip = text
             add_message("Катя", "[Штурман] " + text)
             say_text(text)
+            try:
+                gc.collect()
+            except Exception:
+                pass
         except Exception:
             time.sleep(1.0)
 
@@ -1399,7 +1485,11 @@ def hotkey_loop():
         time.sleep(0.05)
 
 
+_last_gc_at = 0.0
+
+
 def watch_music():
+    global _last_gc_at
     try:
         if (
             music.opened
@@ -1413,6 +1503,10 @@ def watch_music():
                 stop_playback()
             else:
                 add_message("Катя", "Дальше: %s." % music.current_name())
+        now = time.time()
+        if now - _last_gc_at > 60:
+            _last_gc_at = now
+            gc.collect()
     except Exception:
         pass
     window.after(1200, watch_music)
@@ -1477,11 +1571,24 @@ send_button = make_button(
 )
 send_button.pack(side="right")
 
-toggles = tkinter.Frame(window, bg=BG)
-toggles.pack(fill="x", padx=18, pady=(0, 8))
+controls_bar = tkinter.Frame(window, bg=BG)
+controls_bar.pack(fill="x", padx=18, pady=(0, 8))
+
+topmost_button = make_button(
+    controls_bar,
+    "Поверх окон: ВКЛ",
+    lambda: toggle_topmost(),
+    CYAN,
+    DARK_TEXT,
+    CYAN_HOVER,
+    font=(FONT, 9, "bold"),
+    padx=10,
+    pady=9,
+)
+topmost_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
 auto_listen_button = make_button(
-    toggles,
+    controls_bar,
     "Авто-слух: ВКЛ",
     lambda: toggle_auto_listen(),
     "#1a2233",
@@ -1489,12 +1596,12 @@ auto_listen_button = make_button(
     "#223049",
     font=(FONT, 9, "bold"),
     padx=10,
-    pady=8,
+    pady=9,
 )
-auto_listen_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
+auto_listen_button.pack(side="left", fill="x", expand=True, padx=6)
 
 navigator_button = make_button(
-    toggles,
+    controls_bar,
     "Штурман: ВЫКЛ",
     lambda: toggle_navigator(),
     "#1a1d24",
@@ -1502,7 +1609,7 @@ navigator_button = make_button(
     "#252a33",
     font=(FONT, 9, "bold"),
     padx=10,
-    pady=8,
+    pady=9,
 )
 navigator_button.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
