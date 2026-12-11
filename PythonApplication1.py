@@ -19,6 +19,46 @@ import urllib.request
 import uuid
 import webbrowser
 
+# --- Защита от повторного запуска: второй экземпляр не создаёт новое окно ---
+_INSTANCE_MUTEX = None
+
+
+def _bring_existing_to_front():
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        hwnd = user32.FindWindowW(None, "Катя 2.13")
+        if not hwnd:
+            hwnd = user32.FindWindowW(None, "Катя 2.12")
+        if hwnd:
+            user32.ShowWindow(ctypes.c_void_p(hwnd), 9)  # SW_RESTORE
+            user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
+    except Exception:
+        pass
+
+
+def _acquire_single_instance():
+    global _INSTANCE_MUTEX
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.restype = ctypes.c_void_p
+        _INSTANCE_MUTEX = kernel32.CreateMutexW(None, False, "Local\\KatyaAI_SingleInstance_v2")
+        if not _INSTANCE_MUTEX:
+            return True
+        if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+            _bring_existing_to_front()
+            return False
+        return True
+    except Exception:
+        return True
+
+
+if not _acquire_single_instance():
+    sys.exit(0)
+# --- конец защиты от повторного запуска ---
+
 from PIL import Image, ImageTk, ImageEnhance
 
 if getattr(sys, "frozen", False):
@@ -269,7 +309,7 @@ def _warm_up():
 threading.Thread(target=_warm_up, daemon=True).start()
 
 window = tkinter.Tk()
-window.title("Катя 2.12")
+window.title("Катя 2.13")
 window.geometry("%dx%d" % (WIDTH, HEIGHT))
 window.configure(bg=BG)
 window.attributes("-topmost", True)
