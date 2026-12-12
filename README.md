@@ -86,7 +86,11 @@
    ollama pull qwen3-vl:4b
    ```
    На слабых ПК (≤ 8 ГБ RAM) Катя сама выберет облегчённую `qwen3-vl:2b`.
-4. Запустите `Katya.exe` — и общайтесь голосом или текстом.
+4. Для офлайн-слуха скачайте
+   [`vosk-model-small-ru-0.22.zip`](https://github.com/KachuaDev/Katya/releases/latest/download/vosk-model-small-ru-0.22.zip),
+   распакуйте и положите папку `vosk-model-small-ru-0.22` в `C:\Users\Public\Katya\models\`
+   (подойдёт и папка `models` рядом с `Katya.exe`). Путь должен быть без кириллицы.
+5. Запустите `Katya.exe` — и общайтесь голосом или текстом.
 
 > `.env` с ключами и `license.key` рядом с `.exe` **никогда не публикуются** и не входят в репозиторий.
 
