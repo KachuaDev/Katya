@@ -5,6 +5,11 @@ import tempfile
 
 
 class ScreenEye:
+    """
+    ƒелает скриншот, сжимает его до ширины 800px
+    и сохран€ет в JPEG с качеством 65% Ч быстро даже на слабых ѕ .
+    """
+
     def __init__(self, target_size):
         self.target_size = target_size
 
@@ -18,13 +23,19 @@ class ScreenEye:
         from PIL import Image
         with mss.mss() as sct:
             shot = sct.grab(sct.monitors[1])
-            picture = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+            picture = Image.frombytes(
+                "RGB", shot.size, shot.bgra, "raw", "BGRX"
+            )
             try:
                 width, height = picture.size
                 max_width = 800
                 if width > max_width:
-                    new_height = max(1, int(height * (max_width / float(width))))
-                    picture = picture.resize((max_width, new_height), Image.LANCZOS)
+                    new_height = max(
+                        1, int(height * (max_width / float(width)))
+                    )
+                    picture = picture.resize(
+                        (max_width, new_height), Image.LANCZOS
+                    )
                 picture.save(
                     save_path,
                     format="JPEG",

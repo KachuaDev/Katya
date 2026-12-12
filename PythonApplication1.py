@@ -1,6 +1,7 @@
 # -*- coding: cp1251 -*-
 import ctypes
 import datetime
+import difflib
 import email.utils
 import gc
 import hashlib
@@ -29,7 +30,9 @@ def _bring_existing_to_front():
         user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
         user32.FindWindowW.restype = ctypes.c_void_p
         hwnd = 0
-        for _title in ("Катя 2.15", "Катя 2.14", "Катя 2.13", "Катя 2.12"):
+        for _title in (
+        "Катя 3.0", "Катя 2.15", "Катя 2.14", "Катя 2.13", "Катя 2.12"
+    ):
             hwnd = user32.FindWindowW(None, _title)
             if hwnd:
                 break
@@ -41,12 +44,19 @@ def _bring_existing_to_front():
 
 
 def _acquire_single_instance():
+    """Системный замок Windows: второй процесс сразу завершается."""
     global _INSTANCE_MUTEX
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+        kernel32.CreateMutexW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_bool,
+            ctypes.c_wchar_p,
+        ]
         kernel32.CreateMutexW.restype = ctypes.c_void_p
-        _INSTANCE_MUTEX = kernel32.CreateMutexW(None, False, "Local\\KatyaAI_SingleInstance_v2")
+        _INSTANCE_MUTEX = kernel32.CreateMutexW(
+            None, False, "KatyaAI_SingleInstance_Mutex"
+        )
         if not _INSTANCE_MUTEX:
             return True
         if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
@@ -107,6 +117,12 @@ LICENSE_FILE = os.path.join(BASE_DIR, "license.key")
 KEY_SALT = "KATYA_SECRET_2026"
 LICENSE_TERMS = (1, 3, 6, 12)
 PRO_UNTIL = None
+EULA_FLAG = os.path.join(BASE_DIR, "eula_accepted.flag")
+EULA_FALLBACK_FLAG = os.path.join(
+    os.environ.get("PUBLIC") or r"C:\Users\Public",
+    "Katya",
+    "eula_accepted.flag",
+)
 
 
 def key_hash(months, date_str):
@@ -145,7 +161,7 @@ def internet_date():
             request = urllib.request.Request(
                 url,
                 method="HEAD",
-                headers={"User-Agent": "Katya/2.12"},
+                headers={"User-Agent": "Katya/3.0"},
             )
             with urllib.request.urlopen(request, timeout=3) as response:
                 header = response.headers.get("Date")
@@ -253,12 +269,18 @@ def _speech_worker():
             text, done = item
         try:
             _speaking.set()
+            try:
+                ear.pause()
+            except Exception:
+                pass
             mouth.say(text)
         except Exception:
             pass
         finally:
-            # Если в очереди ещё есть речь, флаг останется логически активным
-            # на следующей итерации; здесь сбрасываем после текущей фразы.
+            try:
+                ear.resume()
+            except Exception:
+                pass
             if speech_queue.empty():
                 _speaking.clear()
             if done is not None:
@@ -290,15 +312,16 @@ threading.Thread(target=_background_init, daemon=True).start()
 
 def _warm_up():
     try:
-        # На слабых ПК не греем локальную Ollama, чтобы не грузить CPU/RAM.
         if opt.ram_gb < 8:
             return
-        if ollama is None:
+        if brain.is_pro:
+            brain.warm_up()
             return
-        # Если Ollama не запущена, не тратим ресурсы на прогрев.
         try:
             import urllib.request as _url
-            req = _url.Request("http://127.0.0.1:11434/api/tags", method="GET")
+            req = _url.Request(
+                "http://127.0.0.1:11434/api/tags", method="GET"
+            )
             with _url.urlopen(req, timeout=1.5):
                 pass
         except Exception:
@@ -311,7 +334,7 @@ def _warm_up():
 threading.Thread(target=_warm_up, daemon=True).start()
 
 window = tkinter.Tk()
-window.title("Катя 2.15")
+window.title("Катя 3.0")
 window.geometry("%dx%d" % (WIDTH, HEIGHT))
 window.configure(bg=BG)
 window.attributes("-topmost", True)
@@ -346,6 +369,650 @@ def make_button(parent, text, command, bg, fg, hover, **kwargs):
     return button
 
 
+EULA_TEXT = (
+    "ПОЛЬЗОВАТЕЛЬСКОЕ СОГЛАШЕНИЕ (EULA)\n"
+    "Программа «Катя 3.0» - голосовой помощник для Windows.\n\n"
+    "1. Программа предоставляется «как есть». Разработчик не гарантирует "
+    "бесперебойную работу, совместимость со всеми программами и отсутствие "
+    "ошибок.\n\n"
+    "2. Голосовые команды могут открывать программы, менять громкость, "
+    "управлять музыкой, делать снимки экрана и отправлять запросы в интернет. "
+    "Используйте программу на свой риск и не оставляйте её без присмотра "
+    "рядом с важными данными.\n\n"
+    "3. Разработчик не несёт ответственности за любые прямые или косвенные "
+    "последствия использования программы, включая потерю данных, сбои "
+    "системы, блокировки аккаунтов и игровые последствия.\n\n"
+    "4. Активированные лицензионные ключи возврату и обмену не подлежат. "
+    "Ключ привязывается к компьютеру при первой активации. Передача ключа "
+    "третьим лицам и попытки обхода защиты запрещены.\n\n"
+    "5. Для работы Pro-режима приложение отправляет на сервер лицензионный "
+    "ключ, идентификатор компьютера (HWID) и текст запроса. Данные "
+    "используются только для проверки лицензии и получения ответа.\n\n"
+    "6. Бесплатный режим работает через локальную модель Ollama или "
+    "бесплатный облачный резерв. Качество ответов зависит от выбранной "
+    "модели и интернета.\n\n"
+    "7. Продолжая, вы подтверждаете, что прочитали условия и принимаете их."
+)
+
+
+def _eula_accepted():
+    try:
+        return os.path.exists(EULA_FLAG) or os.path.exists(EULA_FALLBACK_FLAG)
+    except Exception:
+        return False
+
+
+def _save_eula_acceptance():
+    for path in (EULA_FLAG, EULA_FALLBACK_FLAG):
+        try:
+            folder = os.path.dirname(path)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("accepted\n")
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def maybe_show_eula():
+    """Показывает модальное соглашение при первом запуске."""
+    if _eula_accepted():
+        return True
+    accepted = {"value": False}
+    win = tkinter.Toplevel(window)
+    win.title("Лицензионное соглашение - Катя 3.0")
+    win.configure(bg=BG)
+    win.geometry("580x560")
+    win.resizable(False, False)
+    win.attributes("-topmost", True)
+    try:
+        win.grab_set()
+    except Exception:
+        pass
+
+    def decline():
+        accepted["value"] = False
+        win.destroy()
+
+    win.protocol("WM_DELETE_WINDOW", decline)
+
+    tkinter.Label(
+        win,
+        text="КАТЯ 3.0",
+        bg=BG,
+        fg=TEXT,
+        font=(FONT, 20, "bold"),
+    ).pack(anchor="w", padx=20, pady=(18, 2))
+    tkinter.Label(
+        win,
+        text="Перед началом работы примите условия использования",
+        bg=BG,
+        fg=MUTED,
+        font=(FONT, 9),
+    ).pack(anchor="w", padx=20, pady=(0, 10))
+
+    text_box = tkinter.Text(
+        win,
+        bg=CARD,
+        fg=TEXT,
+        font=(FONT, 9),
+        relief="flat",
+        bd=0,
+        padx=12,
+        pady=12,
+        wrap="word",
+        height=17,
+    )
+    text_box.pack(fill="both", expand=True, padx=20)
+    text_box.insert("1.0", EULA_TEXT)
+    text_box.config(state="disabled")
+
+    buttons = tkinter.Frame(win, bg=BG)
+    buttons.pack(fill="x", padx=20, pady=14)
+
+    def accept():
+        _save_eula_acceptance()
+        accepted["value"] = True
+        win.destroy()
+
+    decline_button = make_button(
+        buttons,
+        "Отказываюсь",
+        decline,
+        "#2a1b1f",
+        "#fda4af",
+        "#3a242a",
+        padx=16,
+        pady=10,
+    )
+    decline_button.pack(side="left")
+    accept_button = make_button(
+        buttons,
+        "Принимаю",
+        accept,
+        GREEN,
+        DARK_TEXT,
+        "#10b981",
+        padx=18,
+        pady=10,
+    )
+    accept_button.pack(side="right")
+
+    try:
+        window.withdraw()
+    except Exception:
+        pass
+    try:
+        win.wait_window()
+    except Exception:
+        pass
+    try:
+        window.deiconify()
+        window.lift()
+    except Exception:
+        pass
+    return bool(accepted["value"])
+
+
+class _KATYA_GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+def _katya_guid(text):
+    raw = text.strip().strip("{}").replace("-", "")
+    data = bytes.fromhex(raw)
+    return _KATYA_GUID(
+        int.from_bytes(data[0:4], "big"),
+        int.from_bytes(data[4:6], "big"),
+        int.from_bytes(data[6:8], "big"),
+        (ctypes.c_ubyte * 8)(*data[8:16]),
+    )
+
+
+def _com_method(pointer, index, restype, argtypes):
+    vtable = ctypes.cast(
+        ctypes.c_void_p(pointer),
+        ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)),
+    ).contents
+    prototype = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)
+    return prototype(vtable[index])
+
+
+def _com_release(pointer):
+    try:
+        if pointer and pointer.value:
+            _com_method(pointer.value, 2, ctypes.c_ulong, [])(pointer.value)
+            pointer.value = None
+    except Exception:
+        pass
+
+
+def _open_system_volume():
+    resources = []
+    ole32 = None
+    try:
+        ole32 = ctypes.windll.ole32
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(_KATYA_GUID),
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.POINTER(_KATYA_GUID),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_long
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoUninitialize.restype = None
+        ole32.CoInitializeEx(None, 0)
+
+        enumerator = ctypes.c_void_p()
+        clsid = _katya_guid("BCDE0395-E52F-467C-8E3D-C4579291692E")
+        iid_enum = _katya_guid("A95664D2-9614-4F35-A746-DE8DB63617E6")
+        result = ole32.CoCreateInstance(
+            ctypes.byref(clsid),
+            None,
+            7,
+            ctypes.byref(iid_enum),
+            ctypes.byref(enumerator),
+        )
+        if result != 0 or not enumerator.value:
+            raise RuntimeError("CoCreateInstance")
+        resources.append(enumerator)
+
+        device = ctypes.c_void_p()
+        get_endpoint = _com_method(
+            enumerator.value,
+            4,
+            ctypes.HRESULT,
+            [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+        )
+        result = get_endpoint(enumerator.value, 0, 0, ctypes.byref(device))
+        if result != 0 or not device.value:
+            raise RuntimeError("GetDefaultAudioEndpoint")
+        resources.append(device)
+
+        volume = ctypes.c_void_p()
+        iid_volume = _katya_guid("5CDF2C82-841E-4546-9722-0CF74078229A")
+        activate = _com_method(
+            device.value,
+            3,
+            ctypes.HRESULT,
+            [
+                ctypes.POINTER(_KATYA_GUID),
+                ctypes.c_uint32,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            ],
+        )
+        result = activate(
+            device.value,
+            ctypes.byref(iid_volume),
+            7,
+            None,
+            ctypes.byref(volume),
+        )
+        if result != 0 or not volume.value:
+            raise RuntimeError("Activate")
+        resources.append(volume)
+        return volume.value, resources, ole32
+    except Exception:
+        for item in reversed(resources):
+            _com_release(item)
+        if ole32 is not None:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass
+        return None, [], None
+
+
+def _close_system_volume(resources, ole32):
+    for item in reversed(resources):
+        _com_release(item)
+    if ole32 is not None:
+        try:
+            ole32.CoUninitialize()
+        except Exception:
+            pass
+
+
+def _get_volume_percent():
+    pointer, resources, ole32 = _open_system_volume()
+    if not pointer:
+        return None
+    try:
+        getter = _com_method(
+            pointer,
+            9,
+            ctypes.HRESULT,
+            [ctypes.POINTER(ctypes.c_float), ctypes.c_void_p],
+        )
+        value = ctypes.c_float()
+        if getter(pointer, ctypes.byref(value), None) == 0:
+            return max(0, min(100, int(round(value.value * 100))))
+    except Exception:
+        pass
+    finally:
+        _close_system_volume(resources, ole32)
+    return None
+
+
+def _set_volume_percent(percent):
+    percent = max(0, min(100, int(percent)))
+    pointer, resources, ole32 = _open_system_volume()
+    if pointer:
+        try:
+            setter = _com_method(
+                pointer,
+                7,
+                ctypes.HRESULT,
+                [ctypes.c_float, ctypes.c_void_p],
+            )
+            if setter(pointer, ctypes.c_float(percent / 100.0), None) == 0:
+                return True
+        except Exception:
+            pass
+        finally:
+            _close_system_volume(resources, ole32)
+    try:
+        value = int(percent * 65535 / 100)
+        ctypes.windll.winmm.waveOutSetVolume(0, value | (value << 16))
+        return True
+    except Exception:
+        return False
+
+
+def _set_mute(muted):
+    pointer, resources, ole32 = _open_system_volume()
+    if not pointer:
+        return False
+    try:
+        setter = _com_method(
+            pointer,
+            14,
+            ctypes.HRESULT,
+            [ctypes.c_int, ctypes.c_void_p],
+        )
+        return setter(pointer, 1 if muted else 0, None) == 0
+    except Exception:
+        return False
+    finally:
+        _close_system_volume(resources, ole32)
+
+
+def _change_volume(delta):
+    current = _get_volume_percent()
+    if current is None:
+        key = 0xAF if delta > 0 else 0xAE
+        for _index in range(8):
+            ctypes.windll.user32.keybd_event(key, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(key, 0, 2, 0)
+            time.sleep(0.02)
+        return True
+    return _set_volume_percent(current + delta)
+
+
+def _read_clipboard_text():
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_bool
+        user32.GetClipboardData.argtypes = [ctypes.c_uint]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.restype = ctypes.c_bool
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = ctypes.c_bool
+        if not user32.OpenClipboard(None):
+            return ""
+        try:
+            handle = user32.GetClipboardData(13)
+            if not handle:
+                return ""
+            pointer = kernel32.GlobalLock(handle)
+            if not pointer:
+                return ""
+            try:
+                return ctypes.wstring_at(pointer) or ""
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return ""
+
+
+_NUMBER_WORDS = {
+    "ноль": 0,
+    "один": 1,
+    "одну": 1,
+    "одна": 1,
+    "два": 2,
+    "две": 2,
+    "три": 3,
+    "четыре": 4,
+    "пять": 5,
+    "шесть": 6,
+    "семь": 7,
+    "восемь": 8,
+    "девять": 9,
+    "десять": 10,
+    "одиннадцать": 11,
+    "двенадцать": 12,
+    "тринадцать": 13,
+    "четырнадцать": 14,
+    "пятнадцать": 15,
+    "шестнадцать": 16,
+    "семнадцать": 17,
+    "восемнадцать": 18,
+    "девятнадцать": 19,
+    "двадцать": 20,
+    "тридцать": 30,
+    "сорок": 40,
+    "пятьдесят": 50,
+    "шестьдесят": 60,
+}
+
+_timers = []
+_timers_lock = threading.Lock()
+
+
+def _parse_count(token):
+    token = (token or "").strip()
+    if token.isdigit():
+        return int(token)
+    return _NUMBER_WORDS.get(token)
+
+
+def _timer_fire(label, reminder):
+    try:
+        ctypes.windll.kernel32.Beep(1000, 350)
+    except Exception:
+        pass
+    if reminder:
+        add_message("Катя", "Напоминаю: %s" % reminder)
+        say_text("Напоминаю: %s" % reminder)
+    else:
+        add_message("Катя", "Таймер на %s сработал." % label)
+        say_text("Таймер сработал!")
+
+
+def _start_timer(seconds, label, reminder=""):
+    timer = threading.Timer(seconds, _timer_fire, args=(label, reminder))
+    timer.daemon = True
+    with _timers_lock:
+        _timers.append(timer)
+    timer.start()
+
+
+def _cancel_timers():
+    with _timers_lock:
+        count = len(_timers)
+        for timer in _timers:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        _timers.clear()
+    return count
+
+
+def _clipboard_command(low):
+    if "буфер" not in low and "буфере" not in low:
+        return None
+    explain = any(
+        word in low
+        for word in ("объясни", "поясни", "расшифруй", "что в буфере")
+    )
+    translate = any(
+        word in low for word in ("переведи", "перевод", "перевести")
+    )
+    if not explain and not translate:
+        return None
+    text = _read_clipboard_text().strip()
+    if not text:
+        return "Буфер обмена пуст или там не текст."
+    if len(text) > 3000:
+        text = text[:3000] + "..."
+    if translate:
+        has_cyrillic = bool(re.search(r"[а-яА-Я]", text))
+        has_latin = bool(re.search(r"[a-zA-Z]", text))
+        target = "русский" if has_latin and not has_cyrillic else "английский"
+        prompt = (
+            "Переведи текст на %s. Верни только перевод, без пояснений.\n\n%s"
+            % (target, text)
+        )
+        return brain.chat_only(prompt)
+    prompt = (
+        "Объясни простыми словами, что написано в тексте из буфера обмена. "
+        "Ответь по-русски, коротко и по делу.\n\n%s" % text
+    )
+    return brain.chat_only(prompt)
+
+
+def _timer_command(low):
+    cancel_verbs = (
+        "отмени",
+        "отменить",
+        "стоп",
+        "останови",
+        "убери",
+        "сбрось",
+        "cancel",
+    )
+    if "таймер" in low and any(word in low for word in cancel_verbs):
+        count = _cancel_timers()
+        if count:
+            return "Отменила таймеров: %d." % count
+        return "Активных таймеров нет."
+    if "таймер" not in low and "напомни" not in low:
+        return None
+    match = re.search(
+        r"(?:таймер\w*|напомни\w*)\s*(?:на|через)?\s*"
+        r"(\d+|[а-я]+)\s*(секунд\w*|сек|минут\w*|мин|час\w*|ч)\b(.*)$",
+        low,
+    )
+    if match:
+        number = _parse_count(match.group(1))
+        unit = match.group(2)
+        tail = (match.group(3) or "").strip(" .,!?:;-")
+    else:
+        fallback = re.search(
+            r"таймер\w*\s*(?:на|через)?\s*(\d+)\b", low
+        )
+        if not fallback:
+            return None
+        number = int(fallback.group(1))
+        unit = "минут"
+        tail = ""
+    if number is None or number <= 0:
+        return "Не поняла длительность таймера."
+    if unit.startswith("сек"):
+        seconds = number
+    elif unit.startswith("час") or unit.startswith("ч"):
+        seconds = number * 3600
+    else:
+        seconds = number * 60
+    if seconds > 24 * 3600:
+        return "Слишком долгий таймер. Максимум - 24 часа."
+    if seconds < 60:
+        label = "%d сек" % seconds
+    elif seconds < 3600:
+        label = "%d мин" % (seconds // 60)
+    else:
+        label = "%d ч" % (seconds // 3600)
+    tail = re.sub(r"^(пожалуйста|плиз|пж)\b\s*", "", tail)
+    tail = re.sub(r"\b(пожалуйста|плиз|пж)$", "", tail).strip(" .,!?:;-")
+    _start_timer(seconds, label, tail)
+    if tail:
+        return "Напомню через %s: %s." % (label, tail)
+    return "Таймер на %s поставлен." % label
+
+
+def _pc_load_command(low):
+    triggers = (
+        "нагрузк",
+        "загрузк",
+        "проверь пк",
+        "проверь компьютер",
+        "проверь систему",
+        "состояние пк",
+        "состояние компьютера",
+        "сколько памяти",
+        "свободная память",
+        "оперативная память",
+        "загрузка процессора",
+        "что с компьютером",
+    )
+    if not any(word in low for word in triggers):
+        return None
+    if any(word in low for word in ("найди", "поищи", "загугли", "погугли")):
+        return None
+    if any(word in low for word in ("открой", "запусти")):
+        return None
+    try:
+        import psutil
+
+        cpu = psutil.cpu_percent(interval=0.35)
+        memory = psutil.virtual_memory()
+        free_gb = memory.available / (1024 ** 3)
+        return (
+            "Процессор загружен на %d%%, память - на %d%% "
+            "(свободно %.1f ГБ)." % (cpu, memory.percent, free_gb)
+        )
+    except Exception:
+        return "Не удалось получить данные о нагрузке ПК."
+
+
+def _volume_command(low):
+    if not any(word in low for word in ("громк", "звук", "мьют", "mute")):
+        return None
+    match = re.search(
+        r"(?:громкость|звук)\s*(?:на\s*)?(\d{1,3})\s*%?", low
+    )
+    if match:
+        percent = max(0, min(100, int(match.group(1))))
+        if _set_volume_percent(percent):
+            return "Громкость: %d%%." % percent
+        return "Не удалось изменить громкость."
+    if re.search(
+        r"(выключи|отключи|убери)\s+(звук|громкость)|без звука|мьют|mute",
+        low,
+    ):
+        _set_mute(True)
+        return "Звук выключен."
+    if re.search(
+        r"(включи|верни)\s+(звук|громкость)|размьють|unmute", low
+    ):
+        _set_mute(False)
+        return "Звук включён."
+    if re.search(r"\b(громче|погромче)\b", low) or (
+        re.search(r"(прибавь|увеличь|добавь|сделай)", low)
+        and "громкость" in low
+    ):
+        _change_volume(10)
+        return "Сделала громче."
+    if re.search(r"\b(тише|потише)\b", low) or (
+        re.search(r"(убавь|уменьши|сбавь|сделай)", low)
+        and "громкость" in low
+    ):
+        _change_volume(-10)
+        return "Сделала тише."
+    current = _get_volume_percent()
+    if current is not None:
+        return "Сейчас громкость %d%%." % current
+    return None
+
+
+def handle_new_features_command(user_text):
+    low = _normalize_text(user_text)
+    if not low:
+        return None
+    answer = _clipboard_command(low)
+    if answer is not None:
+        return answer
+    answer = _timer_command(low)
+    if answer is not None:
+        return answer
+    answer = _pc_load_command(low)
+    if answer is not None:
+        return answer
+    answer = _volume_command(low)
+    if answer is not None:
+        return answer
+    return None
+
+
 def load_background():
     bg_path = os.path.join(RESOURCE_DIR, "textures", "dg.jpg")
     if not os.path.exists(bg_path):
@@ -371,7 +1038,9 @@ load_background()
 header = tkinter.Frame(window, bg=BG)
 header.pack(fill="x", padx=18, pady=(14, 8))
 
-avatar = tkinter.Canvas(header, width=58, height=58, bg=BG, highlightthickness=0)
+avatar = tkinter.Canvas(
+    header, width=58, height=58, bg=BG, highlightthickness=0
+)
 avatar.pack(side="left", padx=(0, 12))
 avatar.create_oval(3, 3, 55, 55, fill="#2a1f44", outline=ACCENT, width=2)
 avatar.create_text(29, 30, text="K", fill=TEXT, font=(FONT, 20, "bold"))
@@ -380,7 +1049,7 @@ title_wrap = tkinter.Frame(header, bg=BG)
 title_wrap.pack(side="left", fill="x", expand=True)
 tkinter.Label(
     title_wrap,
-    text="Катя 2.12",
+    text="Катя 3.0",
     bg=BG,
     fg=TEXT,
     font=(FONT, 20, "bold"),
@@ -395,7 +1064,9 @@ tkinter.Label(
 
 status_wrap = tkinter.Frame(header, bg=BG)
 status_wrap.pack(side="right")
-status_dot = tkinter.Canvas(status_wrap, width=10, height=10, bg=BG, highlightthickness=0)
+status_dot = tkinter.Canvas(
+    status_wrap, width=10, height=10, bg=BG, highlightthickness=0
+)
 status_dot.pack(side="left", padx=(0, 6), pady=(4, 0))
 status_dot_id = status_dot.create_oval(1, 1, 9, 9, fill=GREEN, outline="")
 status_label = tkinter.Label(
@@ -485,6 +1156,42 @@ def update_pro_button():
         pro_button.bind("<Leave>", lambda _e: pro_button.config(bg="#2b1055"))
 
 
+def _verify_saved_license():
+    key = read_license_key()
+    if not key:
+        return
+    result = brain.verify_license(key)
+    if result.get("ok"):
+        expiry = result.get("expiry")
+        if expiry is None:
+            return
+
+        def apply_ok():
+            global PRO_UNTIL
+            PRO_UNTIL = expiry
+            brain.set_pro(True, key)
+            update_pro_button()
+
+        try:
+            window.after(0, apply_ok)
+        except Exception:
+            pass
+    elif result.get("rejected"):
+        error = result.get("error") or "ключ привязан к другому ПК"
+
+        def apply_reject():
+            global PRO_UNTIL
+            PRO_UNTIL = None
+            brain.set_pro(False, "")
+            update_pro_button()
+            add_message("Система", "Pro отключён: %s" % error)
+
+        try:
+            window.after(0, apply_reject)
+        except Exception:
+            pass
+
+
 def open_pro_window():
     win = tkinter.Toplevel(window)
     win.title("Подписка Pro")
@@ -512,16 +1219,17 @@ def open_pro_window():
     ).pack(anchor="w", padx=18, pady=(18, 4))
     tkinter.Label(
         card,
-        text="Облачный GigaChat и максимум скорости",
+        text="Нейроголос, офлайн-слух и облачный GigaChat",
         bg=CARD,
         fg=MUTED,
         font=(FONT, 9),
     ).pack(anchor="w", padx=18, pady=(0, 12))
 
     benefits = (
+        "• Живой нейроголос Светлана (edge-tts)\n"
+        "• Офлайн-слух Vosk без интернета\n"
         "• Облачный GigaChat: ответы за секунды\n"
-        "• Анализ скриншотов игр через GigaChat-2-Pro\n"
-        "• Без задержек локальной модели\n"
+        "• Анализ скриншотов игр\n"
         "• Поддержка развития проекта"
     )
     tkinter.Label(
@@ -535,7 +1243,9 @@ def open_pro_window():
 
     def buy_key():
         # Ссылка на товар Lava.top
-        webbrowser.open("https://app.lava.top/products/77eec7bf-fdad-4f93-ad69-c1db091fb214/c6dcc5d0-1762-40e0-bc31-5af88f7ea41f")
+        webbrowser.open(
+            "https://app.lava.top/products/77eec7bf-fdad-4f93-ad69-c1db091fb214/c6dcc5d0-1762-40e0-bc31-5af88f7ea41f"
+        )
 
     buy_button = make_button(
         card,
@@ -573,28 +1283,62 @@ def open_pro_window():
 
     def activate():
         key = key_entry.get().strip().upper()
-        hint.config(text="Проверяю ключ...", fg=YELLOW)
-        win.update_idletasks()
-        expiry = key_expiry(key)
-        if expiry is None:
-            hint.config(
-                text="Ключ не подошёл или срок подписки истёк.",
-                fg="#fda4af",
-            )
-            return
-        if not save_license(key):
-            hint.config(text="Не удалось сохранить license.key.", fg="#fda4af")
-            return
-        global PRO_UNTIL
-        PRO_UNTIL = expiry
-        brain.set_pro(True, key)
-        threading.Thread(target=brain.warm_up, daemon=True).start()
-        update_pro_button()
-        hint.config(
-            text="Готово! Pro до %s." % expiry.strftime("%d.%m.%Y"),
-            fg=GREEN,
-        )
-        win.after(1200, win.destroy)
+        hint.config(text="Проверяю ключ на сервере...", fg=YELLOW)
+        try:
+            activate_button.config(state="disabled")
+        except Exception:
+            pass
+
+        def worker():
+            result = brain.verify_license(key)
+
+            def finish():
+                try:
+                    activate_button.config(state="normal")
+                except Exception:
+                    pass
+                if not result.get("ok"):
+                    hint.config(
+                        text=result.get("error")
+                        or "Ключ не подошёл или срок подписки истёк.",
+                        fg="#fda4af",
+                    )
+                    return
+                expiry = result.get("expiry") or key_expiry(key)
+                if expiry is None:
+                    hint.config(
+                        text="Не удалось определить срок ключа.",
+                        fg="#fda4af",
+                    )
+                    return
+                if not save_license(key):
+                    brain.set_pro(False, "")
+                    hint.config(
+                        text="Не удалось сохранить license.key.",
+                        fg="#fda4af",
+                    )
+                    return
+                global PRO_UNTIL
+                PRO_UNTIL = expiry
+                brain.set_pro(True, key)
+                threading.Thread(
+                    target=brain.warm_up, daemon=True
+                ).start()
+                update_pro_button()
+                note = " (офлайн)" if result.get("offline") else ""
+                hint.config(
+                    text="Готово! Pro до %s.%s"
+                    % (expiry.strftime("%d.%m.%Y"), note),
+                    fg=GREEN,
+                )
+                win.after(1200, win.destroy)
+
+            try:
+                win.after(0, finish)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     activate_button = make_button(
         card,
@@ -645,7 +1389,7 @@ def _support_http(method, path, payload=None, timeout=8):
     base = (base or "").strip().rstrip("/")
     if not base:
         raise RuntimeError("support server url is not available")
-    headers = {"User-Agent": "Katya/2.12"}
+    headers = {"User-Agent": "Katya/3.0"}
     data = None
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
@@ -787,7 +1531,8 @@ def open_support_window():
         if not stamp:
             try:
                 stamp = time.strftime(
-                    "%H:%M", time.localtime(int(message.get("ts") or time.time()))
+                    "%H:%M",
+                    time.localtime(int(message.get("ts") or time.time())),
                 )
             except Exception:
                 stamp = time.strftime("%H:%M")
@@ -836,7 +1581,9 @@ def open_support_window():
         apply_messages(messages)
 
     def fetch_path():
-        return "/support/messages?" + urllib.parse.urlencode({"client_id": cid})
+        return "/support/messages?" + urllib.parse.urlencode(
+            {"client_id": cid}
+        )
 
     def poll_loop():
         while not stopped.is_set():
@@ -982,11 +1729,25 @@ chat_box = tkinter.Text(
 chat_box.pack(side="left", fill="both", expand=True)
 chat_scroll.config(command=chat_box.yview)
 
-chat_box.tag_configure("you_meta", foreground=CYAN, font=(FONT, 8, "bold"), spacing1=8)
-chat_box.tag_configure("katya_meta", foreground=PINK, font=(FONT, 8, "bold"), spacing1=8)
-chat_box.tag_configure("system_meta", foreground=MUTED, font=(FONT, 8, "bold"), spacing1=8)
-chat_box.tag_configure("you", foreground=TEXT, font=(FONT, 10), lmargin1=2, lmargin2=2)
-chat_box.tag_configure("katya", foreground="#f3e8ff", font=(FONT, 10), lmargin1=2, lmargin2=2)
+chat_box.tag_configure(
+    "you_meta", foreground=CYAN, font=(FONT, 8, "bold"), spacing1=8
+)
+chat_box.tag_configure(
+    "katya_meta", foreground=PINK, font=(FONT, 8, "bold"), spacing1=8
+)
+chat_box.tag_configure(
+    "system_meta", foreground=MUTED, font=(FONT, 8, "bold"), spacing1=8
+)
+chat_box.tag_configure(
+    "you", foreground=TEXT, font=(FONT, 10), lmargin1=2, lmargin2=2
+)
+chat_box.tag_configure(
+    "katya",
+    foreground="#f3e8ff",
+    font=(FONT, 10),
+    lmargin1=2,
+    lmargin2=2,
+)
 chat_box.tag_configure(
     "system",
     foreground=MUTED,
@@ -1005,7 +1766,6 @@ def _is_window_visible():
 
 
 def hide_window_for_screenshot():
-    # Скрывает окно перед скриншотом, чтобы Катя не попала в кадр.
     global window_hidden_for_shot, user_minimized
     try:
         user_minimized = (window.state() == "iconic")
@@ -1026,7 +1786,6 @@ def hide_window_for_screenshot():
 
 
 def restore_window_after_screenshot():
-    # Возвращает окно после скриншота, если пользователь его не сворачивал.
     global window_hidden_for_shot
     if not window_hidden_for_shot:
         return
@@ -1062,7 +1821,9 @@ def _add_message_ui(sender, text):
     }
     meta_tag, body_tag = tags.get(sender, ("system_meta", "system"))
     chat_box.config(state="normal")
-    chat_box.insert(tkinter.END, "%s  %s\n" % (sender.upper(), stamp), meta_tag)
+    chat_box.insert(
+        tkinter.END, "%s  %s\n" % (sender.upper(), stamp), meta_tag
+    )
     chat_box.insert(tkinter.END, "%s\n\n" % text, body_tag)
     chat_box.config(state="disabled")
     chat_box.see(tkinter.END)
@@ -1100,7 +1861,9 @@ def update_music_ui():
                 music_label.config(text="Готово к запуску")
         else:
             music_status.config(text="локально", fg=MUTED)
-            music_label.config(text="Добавь MP3 или WAV в папку music рядом с программой")
+            music_label.config(
+                text="Добавь MP3 или WAV в папку music рядом с программой"
+            )
 
 
 def stop_playback():
@@ -1205,7 +1968,9 @@ def music_stop():
 
 def handle_music_command(user_text):
     low = user_text.lower().replace("ё", "е").strip()
-    has_music_word = any(word in low for word in ("музык", "песн", "трек", "композиц"))
+    has_music_word = any(
+        word in low for word in ("музык", "песн", "трек", "композиц")
+    )
     standalone = (
         "играй", "плей", "вруби", "пауза", "стоп", "дальше",
         "следующая", "следующий", "предыдущая", "предыдущий",
@@ -1214,7 +1979,10 @@ def handle_music_command(user_text):
     if not has_music_word and low not in standalone:
         return None
 
-    if any(word in low for word in ("выключ", "стоп", "останов", "хватит", "тише")):
+    if any(
+        word in low
+        for word in ("выключ", "стоп", "останов", "хватит", "тише")
+    ):
         if music.opened:
             stop_playback()
             return "Музыку выключила."
@@ -1235,14 +2003,25 @@ def handle_music_command(user_text):
     if any(word in low for word in ("предыдущ", "назад")):
         return prev_track()
 
-    if any(word in low for word in ("включ", "играй", "вруби", "плей", "поставь", "запусти", "хочу", "продолж")):
+    if any(
+        word in low
+        for word in (
+            "включ", "играй", "вруби", "плей", "поставь",
+            "запусти", "хочу", "продолж",
+        )
+    ):
         return start_music()
 
-    return "Могу включить музыку из папки music рядом с программой. Скажи: \"включи музыку\"."
+    return (
+        "Могу включить музыку из папки music рядом с программой. "
+        "Скажи: \"включи музыку\"."
+    )
 
 
 def _normalize_text(text):
-    return re.sub(r"\s+", " ", (text or "").strip().lower().replace("ё", "е"))
+    return re.sub(
+        r"\s+", " ", (text or "").strip().lower().replace("ё", "е")
+    )
 
 
 _OPEN_VERBS = (
@@ -1339,8 +2118,17 @@ _SITE_ALIASES = {
 
 def _strip_open_prefix(text):
     low = _normalize_text(text)
-    low = re.sub(r"^(пожалуйста|плиз|пж|катя|катюша|катенька|катерина)\s+", "", low)
-    low = re.sub(r"^(открой|открыть|открывай|запусти|запустить|запускай|включи|включить|стартуй|загрузи|вруби)\s+", "", low)
+    low = re.sub(
+        r"^(пожалуйста|плиз|пж|катя|катюша|катенька|катерина)\s+",
+        "",
+        low,
+    )
+    low = re.sub(
+        r"^(открой|открыть|открывай|запусти|запустить|запускай|"
+        r"включи|включить|стартуй|загрузи|вруби)\s+",
+        "",
+        low,
+    )
     low = re.sub(r"^(пожалуйста|плиз|пж)\s+", "", low)
     low = re.sub(r"^(игру|программу|приложение|сайт)\s+", "", low)
     low = re.sub(r"\s+(пожалуйста|плиз|пж|катя)$", "", low)
@@ -1369,7 +2157,9 @@ def _find_app(query):
     if matches:
         matches.sort()
         return matches[0][1]
-    tokens = [t for t in re.split(r"[^0-9a-zа-я]+", q) if len(t) >= 3]
+    tokens = [
+        t for t in re.split(r"[^0-9a-zа-я]+", q) if len(t) >= 3
+    ]
     if not tokens:
         return None
     best_key = None
@@ -1387,7 +2177,9 @@ def _find_app(query):
 
 def _candidate_apps(user_text, limit=20):
     low = _normalize_text(user_text)
-    tokens = [t for t in re.split(r"[^0-9a-zа-я]+", low) if len(t) >= 3]
+    tokens = [
+        t for t in re.split(r"[^0-9a-zа-я]+", low) if len(t) >= 3
+    ]
     scored = []
     for key in launcher.found_apps:
         k = _normalize_text(key)
@@ -1403,26 +2195,59 @@ def handle_direct_command(user_text):
     if not low:
         return None
 
-    if re.search(r"\b(котор(ый|ое) час|сколько времени|текущее время|время сейчас)\b", low):
+    if re.search(
+        r"\b(котор(ый|ое) час|сколько времени|текущее время|время сейчас)\b",
+        low,
+    ):
         return "Сейчас %s." % time.strftime("%H:%M")
 
-    if re.search(r"\b(какое сегодня число|какая сегодня дата|какой сегодня день|сегодняшняя дата)\b", low):
+    if re.search(
+        r"\b(какая версия|версия кати|что нового|версия программы)\b",
+        low,
+    ):
+        return (
+            "Катя 3.0: нейроголос, офлайн-слух, буфер обмена, "
+            "таймеры и проверка нагрузки ПК."
+        )
+
+    if re.search(
+        r"\b(какое сегодня число|какая сегодня дата|какой сегодня день|"
+        r"сегодняшняя дата)\b",
+        low,
+    ):
         months = (
             "января", "февраля", "марта", "апреля", "мая", "июня",
             "июля", "августа", "сентября", "октября", "ноября", "декабря",
         )
         now = datetime.datetime.now()
-        return "Сегодня %d %s %d года." % (now.day, months[now.month - 1], now.year)
+        return "Сегодня %d %s %d года." % (
+            now.day, months[now.month - 1], now.year,
+        )
 
-    search_match = re.match(r"^(найди|поищи|загугли|погугли|search)\s+(.+)$", low)
+    if re.match(
+        r"^(найди|поищи|загугли|погугли|search)\s+"
+        r"в\s+(?:интернете|сети)\s*$",
+        low,
+    ):
+        return "Что именно найти в интернете?"
+
+    search_match = re.match(
+        r"^(найди|поищи|загугли|погугли|search)"
+        r"(?:\s+в\s+(?:интернете|сети))?\s+(.+)$",
+        low,
+    )
     if search_match:
         query = search_match.group(2).strip(" .,!?:;-—")
         if query:
-            webbrowser.open("https://www.google.com/search?q=" + urllib.parse.quote(query))
+            webbrowser.open(
+                "https://www.google.com/search?q="
+                + urllib.parse.quote(query)
+            )
             return "Ищу в интернете: %s." % query
 
     open_match = re.match(
-        r"^(открой|открыть|открывай|запусти|запустить|запускай|включи|включить|стартуй|загрузи|вруби)\s+(.+)$",
+        r"^(открой|открыть|открывай|запусти|запустить|запускай|"
+        r"включи|включить|стартуй|загрузи|вруби)\s+(.+)$",
         low,
     )
     if open_match:
@@ -1458,7 +2283,9 @@ def handle_direct_command(user_text):
             except Exception:
                 return "Не получилось открыть %s." % app
 
-        return "Не нашла программу «%s». Попробуй сказать по-другому." % target
+        return (
+            "Не нашла программу «%s». Попробуй сказать по-другому." % target
+        )
 
     # Точное имя программы/сайта без слова «открой».
     if low in _SYSTEM_APPS:
@@ -1488,21 +2315,97 @@ def handle_navigator_command(user_text):
 
 
 def extract_wake_command(text):
+    """Старая мягкая функция — оставлена для совместимости."""
     raw = (text or "").strip()
     low = raw.lower().replace("ё", "е")
     match = re.search(
-        r"\bкат(я|ю|е|ь|ей|юша|юши|юше|юшу|юш|енька|еньки|еньке|еньку|еньк|ерина|ерины|ерине|ерину|ерин)\b",
+        r"\bкат(я|ю|е|ь|ей|юша|юши|юше|юшу|юш|"
+        r"енька|еньки|еньке|еньку|еньк|ерина|ерины|ерине|ерину|ерин)\b",
         low,
     )
     if not match:
         return None
-    command = (raw[:match.start()] + " " + raw[match.end():]).strip(" ,.!?:;-—")
-    command = re.sub(r"^(слушай|эй|алло|привет)\b[\s,!.:-]*", "", command, flags=re.IGNORECASE).strip(" ,.!?:;-—")
+    command = (raw[:match.start()] + " " + raw[match.end():]).strip(
+        " ,.!?:;-—"
+    )
+    command = re.sub(
+        r"^(слушай|эй|алло|привет)\b[\s,!.:-]*",
+        "",
+        command,
+        flags=re.IGNORECASE,
+    ).strip(" ,.!?:;-—")
     return command
+
+
+# --- Нечёткое распознавание имени «Катя», как у Алисы ---
+_NAME_VARIANTS = (
+    "катя", "катю", "кате", "катюша", "катюши", "катюше",
+    "катенька", "катеньки", "катерина", "катерины", "катерине",
+    "катяй", "като", "хатя", "кать",
+)
+
+
+def _find_name_in_phrase(phrase):
+    """
+    Возвращает (word, start, end) первого слова, похожего на имя «Катя»,
+    или None. difflib с порогом 0.75 — как в задании.
+    """
+    low = (phrase or "").lower().replace("ё", "е")
+    for m in re.finditer(r"[a-zа-я]+", low):
+        word = m.group()
+        if word in _NAME_VARIANTS:
+            return word, m.start(), m.end()
+        close = difflib.get_close_matches(
+            word, _NAME_VARIANTS, n=1, cutoff=0.75
+        )
+        if close:
+            return word, m.start(), m.end()
+    return None
+
+
+def extract_command_excluding_name(phrase, start, end):
+    """Убирает найденное имя из фразы и возвращает оставшуюся команду."""
+    before = (phrase or "")[:start].strip()
+    after = (phrase or "")[end:].strip()
+    command = (before + " " + after).strip(" ,.!?:;-—")
+    command = re.sub(
+        r"^(слушай|эй|алло|привет)\b[\s,!.:-]*",
+        "",
+        command,
+        flags=re.IGNORECASE,
+    ).strip(" ,.!?:;-—")
+    return command
+
+
+# --- Быстрый фильтр приветствий ---
+_GREETING_PREFIXES = (
+    "привет", "приветик", "ку", "хай", "ты тут", "как дела",
+    "здравствуй", "добрый день", "добрый вечер", "доброе утро",
+    "здарова", "здорово", "hello", "hi",
+)
+
+
+def _is_greeting(low):
+    if not low:
+        return False
+    for prefix in _GREETING_PREFIXES:
+        if low == prefix:
+            return True
+        if low.startswith(prefix + " ") or low.startswith(prefix + ","):
+            return True
+    return False
 
 
 def process_command(user_text, from_voice=False):
     add_message("Ты", user_text)
+    low = _normalize_text(user_text)
+
+    # Быстрый фильтр приветствий — сразу в чат, минуя поиск программ.
+    if _is_greeting(low):
+        answer = brain.chat_only(user_text)
+        add_message("Катя", answer)
+        say_text(answer)
+        return
 
     nav_answer = handle_navigator_command(user_text)
     if nav_answer is not None:
@@ -1513,6 +2416,12 @@ def process_command(user_text, from_voice=False):
         add_message("Катя", music_answer)
         if not music.opened:
             say_text(music_answer)
+        return
+
+    feature_answer = handle_new_features_command(user_text)
+    if feature_answer is not None:
+        add_message("Катя", feature_answer)
+        say_text(feature_answer)
         return
 
     direct_answer = handle_direct_command(user_text)
@@ -1549,7 +2458,9 @@ def send_text(event=None):
     if not value:
         return
     entry_box.delete(0, tkinter.END)
-    threading.Thread(target=process_command, args=(value,), daemon=True).start()
+    threading.Thread(
+        target=process_command, args=(value,), daemon=True
+    ).start()
 
 
 def start_katya():
@@ -1569,7 +2480,9 @@ def start_katya():
         say_text("Похоже, игра на паузе.")
         return
     if upper.startswith("СПРОСИ_ИГРУ"):
-        add_message("Катя", "Во что ты играешь? Напиши или скажи название игры.")
+        add_message(
+            "Катя", "Во что ты играешь? Напиши или скажи название игры."
+        )
         say_text("Во что ты играешь? Скажи название игры.")
         ask_game_name_async()
         return
@@ -1582,7 +2495,6 @@ def talk_katya():
         add_message("Система", "Микрофон уже слушает.")
         return
     try:
-        # Не слушаем, пока Катя сама говорит.
         while _is_speaking():
             time.sleep(0.1)
         add_message("Система", "Слушаю микрофон...")
@@ -1609,14 +2521,23 @@ def ask_game_name_async():
             set_status("жду название игры", YELLOW)
             name = ear.listen(seconds=5)
             if name:
-                clean = extract_wake_command(name)
-                if clean:
-                    name = clean
+                found = _find_name_in_phrase(name)
+                if found:
+                    _w, s, e = found
+                    name = extract_command_excluding_name(name, s, e)
+                if not name:
+                    set_status("на связи", GREEN)
+                    return
                 brain.set_game(name)
-                add_message("Катя", "Запомнила игру: %s." % brain.current_game)
+                add_message(
+                    "Катя", "Запомнила игру: %s." % brain.current_game
+                )
                 say_text("Запомнила. Игра: %s." % brain.current_game)
             else:
-                add_message("Катя", "Не расслышала название игры. Напиши его в чат.")
+                add_message(
+                    "Катя",
+                    "Не расслышала название игры. Напиши его в чат.",
+                )
             set_status("на связи", GREEN)
         finally:
             _listen_lock.release()
@@ -1635,6 +2556,7 @@ def _show_window_for_voice():
             window.focus_force()
         except Exception:
             pass
+
     try:
         window.after(0, _ui)
     except Exception:
@@ -1664,18 +2586,20 @@ def wake_word_loop():
                 if not auto_listen_enabled or _is_speaking():
                     time.sleep(0.1)
                     continue
-                # Короткое окно прослушивания для быстрой реакции на имя.
                 phrase = ear.listen(seconds=2)
             finally:
                 _listen_lock.release()
             if not phrase:
                 continue
-            low = phrase.lower().replace("ё", "е")
-            if "кат" not in low:
+
+            # Нечёткое распознавание имени «Катя» (как у Алисы)
+            found = _find_name_in_phrase(phrase)
+            if not found:
                 continue
-            command = extract_wake_command(phrase)
-            if command is None:
-                continue
+            _matched_word, start_pos, end_pos = found
+            command = extract_command_excluding_name(
+                phrase, start_pos, end_pos
+            )
 
             # Мгновенная реакция: показываем окно и статус.
             _show_window_for_voice()
@@ -1742,7 +2666,10 @@ def navigator_loop():
             if upper.startswith("СПРОСИ_ИГРУ"):
                 if _last_navigator_tip != "СПРОСИ_ИГРУ":
                     _last_navigator_tip = "СПРОСИ_ИГРУ"
-                    add_message("Катя", "Во что ты играешь? Назови игру, и я подскажу лучше.")
+                    add_message(
+                        "Катя",
+                        "Во что ты играешь? Назови игру, и я подскажу лучше.",
+                    )
                     say_text("Во что ты играешь?")
                     ask_game_name_async()
                 continue
@@ -1765,7 +2692,9 @@ def hotkey_loop():
     was_down = False
     while True:
         try:
-            down = bool(ctypes.windll.user32.GetAsyncKeyState(vk_f8) & 0x8000)
+            down = bool(
+                ctypes.windll.user32.GetAsyncKeyState(vk_f8) & 0x8000
+            )
             if down and not was_down:
                 window.after(0, hide_or_show_window)
             was_down = down
@@ -1905,9 +2834,19 @@ navigator_button.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
 def update_auto_listen_button():
     if auto_listen_enabled:
-        auto_listen_button.config(text="Авто-слух: ВКЛ", fg=GREEN, bg="#1a2233", activebackground="#223049")
+        auto_listen_button.config(
+            text="Авто-слух: ВКЛ",
+            fg=GREEN,
+            bg="#1a2233",
+            activebackground="#223049",
+        )
     else:
-        auto_listen_button.config(text="Авто-слух: ВЫКЛ", fg=MUTED, bg="#1a1d24", activebackground="#252a33")
+        auto_listen_button.config(
+            text="Авто-слух: ВЫКЛ",
+            fg=MUTED,
+            bg="#1a1d24",
+            activebackground="#252a33",
+        )
 
 
 def toggle_auto_listen(silent=False):
@@ -1921,9 +2860,19 @@ def toggle_auto_listen(silent=False):
 
 def update_navigator_button():
     if navigator_enabled:
-        navigator_button.config(text="Штурман: ВКЛ", fg="#ffd6a6", bg="#3a2412", activebackground="#4a2f18")
+        navigator_button.config(
+            text="Штурман: ВКЛ",
+            fg="#ffd6a6",
+            bg="#3a2412",
+            activebackground="#4a2f18",
+        )
     else:
-        navigator_button.config(text="Штурман: ВЫКЛ", fg=MUTED, bg="#1a1d24", activebackground="#252a33")
+        navigator_button.config(
+            text="Штурман: ВЫКЛ",
+            fg=MUTED,
+            bg="#1a1d24",
+            activebackground="#252a33",
+        )
 
 
 def toggle_navigator(force=None, silent=False):
@@ -1931,14 +2880,21 @@ def toggle_navigator(force=None, silent=False):
     new_state = (not navigator_enabled) if force is None else bool(force)
     if new_state == navigator_enabled:
         if not silent:
-            add_message("Система", "Штурман уже %s." % ("включён" if navigator_enabled else "выключен"))
+            add_message(
+                "Система",
+                "Штурман уже %s."
+                % ("включён" if navigator_enabled else "выключен"),
+            )
         return
     navigator_enabled = new_state
     _last_navigator_tip = ""
     update_navigator_button()
     if not silent:
         if navigator_enabled:
-            add_message("Система", "Игровой штурман включён: смотрю экран каждые 4 секунды.")
+            add_message(
+                "Система",
+                "Игровой штурман включён: смотрю экран каждые 4 секунды.",
+            )
             say_text("Штурман включён.")
         else:
             add_message("Система", "Игровой штурман выключен.")
@@ -1953,7 +2909,14 @@ def hide_or_show_window():
     try:
         if state == "iconic" or not window.winfo_viewable():
             window.deiconify()
-            window.after(50, lambda: (window.lift(), window.attributes("-topmost", bool(topmost_enabled)), window.focus_force()))
+            window.after(
+                50,
+                lambda: (
+                    window.lift(),
+                    window.attributes("-topmost", bool(topmost_enabled)),
+                    window.focus_force(),
+                ),
+            )
         else:
             window.iconify()
     except Exception:
@@ -2041,7 +3004,9 @@ music_label.pack(fill="x", padx=12, pady=(0, 8))
 music_controls = tkinter.Frame(music_card, bg=CARD)
 music_controls.pack(fill="x", padx=10, pady=(0, 10))
 
-btn_prev = make_button(music_controls, "Пред", music_prev_track, CARD_2, TEXT, "#222a3b", pady=7)
+btn_prev = make_button(
+    music_controls, "Пред", music_prev_track, CARD_2, TEXT, "#222a3b", pady=7
+)
 btn_prev.pack(side="left", fill="x", expand=True, padx=3)
 
 music_toggle_button = make_button(
@@ -2055,21 +3020,34 @@ music_toggle_button = make_button(
 )
 music_toggle_button.pack(side="left", fill="x", expand=True, padx=3)
 
-btn_next = make_button(music_controls, "След", music_next_track, CARD_2, TEXT, "#222a3b", pady=7)
+btn_next = make_button(
+    music_controls, "След", music_next_track, CARD_2, TEXT, "#222a3b", pady=7
+)
 btn_next.pack(side="left", fill="x", expand=True, padx=3)
 
-btn_stop = make_button(music_controls, "Стоп", music_stop, "#2a1b1f", "#fda4af", "#3a242a", pady=7)
+btn_stop = make_button(
+    music_controls,
+    "Стоп",
+    music_stop,
+    "#2a1b1f",
+    "#fda4af",
+    "#3a242a",
+    pady=7,
+)
 btn_stop.pack(side="left", fill="x", expand=True, padx=3)
 
 footer = tkinter.Frame(window, bg=BG)
 footer.pack(fill="x", padx=18, pady=(0, 12))
 tkinter.Label(
-        footer,
-        text="Enter - отправить  |  F8 - скрыть/показать  |  \"Катя\" - голосовая команда",
-        bg=BG,
-        fg=MUTED,
-        font=(FONT, 8),
-    ).pack(side="left")
+    footer,
+    text=(
+        "Enter - отправить  |  F8 - скрыть/показать  |  "
+        "\"Катя\" - голосовая команда"
+    ),
+    bg=BG,
+    fg=MUTED,
+    font=(FONT, 8),
+).pack(side="left")
 tkinter.Label(
     footer,
     text="модель: " + opt.model_name,
@@ -2134,7 +3112,12 @@ def check_queue():
     window.after(50, check_queue)
 
 
-add_message("Катя", "Привет! Я Катя. Могу поговорить, запустить приложение, оценить экран и включить музыку с компьютера.")
+add_message(
+    "Катя",
+    "Привет! Я Катя 3.0. Могу поговорить, открыть программу, "
+    "объяснить или перевести буфер обмена, поставить таймер, "
+    "проверить нагрузку ПК и включить музыку.",
+)
 update_pro_button()
 update_music_ui()
 watch_music()
@@ -2142,6 +3125,13 @@ check_queue()
 update_topmost_button()
 update_auto_listen_button()
 update_navigator_button()
+if not maybe_show_eula():
+    try:
+        window.destroy()
+    except Exception:
+        pass
+    sys.exit(0)
+threading.Thread(target=_verify_saved_license, daemon=True).start()
 threading.Thread(target=wake_word_loop, daemon=True).start()
 threading.Thread(target=navigator_loop, daemon=True).start()
 threading.Thread(target=hotkey_loop, daemon=True).start()

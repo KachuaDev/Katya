@@ -1,5 +1,7 @@
 # Секреты и приватные данные
 .env
+activated_keys.json
+eula_accepted.flag
 license.key
 generate_keys.py
 keys_for_lavatop.txt

@@ -16,6 +16,7 @@ import base64
 import datetime
 import hashlib
 import io
+import json
 import os
 import threading
 import time
@@ -53,8 +54,12 @@ GIGACHAT_VISION_MODEL = (
 ).strip()
 
 ADMIN_PANEL_KEY = (
-    os.getenv("ADMIN_PANEL_KEY") or "KATYA_ADMIN_2026"
+    os.getenv("ADMIN_PANEL_KEY") or ""
 ).strip()
+
+ACTIVATED_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "activated_keys.json"
+)
 
 app = FastAPI(title="Katya License Proxy")
 
@@ -64,11 +69,19 @@ _clients_lock = threading.Lock()
 _support_lock = threading.Lock()
 chats = {}
 
+_activated_lock = threading.Lock()
+
 
 class AskRequest(BaseModel):
     license_key: str
     prompt: str
     image_base64: Optional[str] = None
+    hwid: str = ""
+
+
+class VerifyRequest(BaseModel):
+    license_key: str
+    hwid: str = ""
 
 
 class SupportSendRequest(BaseModel):
@@ -111,6 +124,79 @@ def check_license(raw):
     if key_hash(months, date_str) != parts[3]:
         return False
     return expiry >= datetime.date.today()
+
+
+def _key_expiry_str(key):
+    parts = (key or "").strip().upper().split("-")
+    if len(parts) != 4 or len(parts[2]) != 8:
+        return ""
+    date_str = parts[2]
+    return "%s-%s-%s" % (date_str[:4], date_str[4:6], date_str[6:8])
+
+
+def _load_activated_unlocked():
+    try:
+        with open(ACTIVATED_FILE, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
+    return {}
+
+
+def _save_activated_unlocked(data):
+    folder = os.path.dirname(ACTIVATED_FILE)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    tmp = ACTIVATED_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp, ACTIVATED_FILE)
+
+
+def _entry_hwid(entry):
+    if isinstance(entry, dict):
+        return str(entry.get("hwid") or "")
+    return str(entry or "")
+
+
+def bind_key_to_hwid(raw_key, raw_hwid):
+    """Проверяет ключ и привязывает его к первому HWID.
+
+    Если ключ уже привязан к другому компьютеру - 403.
+    """
+    key = (raw_key or "").strip().upper()
+    hwid = (raw_hwid or "").strip()[:128]
+    if not check_license(key):
+        raise HTTPException(
+            status_code=403,
+            detail="Неверный или истёкший ключ.",
+        )
+    if not hwid:
+        raise HTTPException(
+            status_code=400,
+            detail="Не передан HWID компьютера.",
+        )
+    with _activated_lock:
+        data = _load_activated_unlocked()
+        entry = data.get(key)
+        stored = _entry_hwid(entry)
+        if stored and stored != hwid:
+            raise HTTPException(
+                status_code=403,
+                detail="Ключ уже активирован на другом ПК.",
+            )
+        if not entry:
+            data[key] = {
+                "hwid": hwid,
+                "activated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "expiry": _key_expiry_str(key),
+            }
+            _save_activated_unlocked(data)
+        return data.get(key)
 
 
 def get_client(model):
@@ -571,10 +657,23 @@ def root():
     return {"status": "ok", "service": "katya-proxy"}
 
 
+@app.post("/verify")
+def verify(request: VerifyRequest):
+    bind_key_to_hwid(request.license_key, request.hwid)
+    key = (request.license_key or "").strip().upper()
+    term = key.split("-")[1]
+    months = int(term[:-1]) if term[:-1].isdigit() else 0
+    return {
+        "ok": True,
+        "expiry": _key_expiry_str(key),
+        "months": months,
+        "hwid": (request.hwid or "").strip()[:128],
+    }
+
+
 @app.post("/ask")
 def ask(request: AskRequest):
-    if not check_license(request.license_key):
-        raise HTTPException(status_code=403, detail="Неверный или истёкший ключ.")
+    bind_key_to_hwid(request.license_key, request.hwid)
     if not (request.prompt or "").strip():
         raise HTTPException(status_code=400, detail="Пустой запрос.")
     try:
