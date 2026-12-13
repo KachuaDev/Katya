@@ -1,4 +1,4 @@
-# -*- coding: cp1251 -*-
+# -*- coding: utf-8 -*-
 import ctypes
 import json
 import os
@@ -10,8 +10,8 @@ import urllib.request
 
 SUPPORTED_MUSIC = (".mp3", ".wav", ".wma")
 MUSIC_EMPTY = (
-    "Не нашла музыку на компьютере. "
-    "Положи MP3 или WAV в папку music рядом с программой."
+    "РќРµ РЅР°С€Р»Р° РјСѓР·С‹РєСѓ РЅР° РєРѕРјРїСЊСЋС‚РµСЂРµ. "
+    "РџРѕР»РѕР¶Рё MP3 РёР»Рё WAV РІ РїР°РїРєСѓ music СЂСЏРґРѕРј СЃ РїСЂРѕРіСЂР°РјРјРѕР№."
 )
 
 

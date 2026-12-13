@@ -1,4 +1,4 @@
-# -*- coding: cp1251 -*-
+# -*- coding: utf-8 -*-
 import gc
 import os
 import tempfile
@@ -6,8 +6,8 @@ import tempfile
 
 class ScreenEye:
     """
-    Делает скриншот, сжимает его до ширины 800px
-    и сохраняет в JPEG с качеством 65% — быстро даже на слабых ПК.
+    Р”РµР»Р°РµС‚ СЃРєСЂРёРЅС€РѕС‚, СЃР¶РёРјР°РµС‚ РµРіРѕ РґРѕ С€РёСЂРёРЅС‹ 800px
+    Рё СЃРѕС…СЂР°РЅСЏРµС‚ РІ JPEG СЃ РєР°С‡РµСЃС‚РІРѕРј 65% вЂ” Р±С‹СЃС‚СЂРѕ РґР°Р¶Рµ РЅР° СЃР»Р°Р±С‹С… РџРљ.
     """
 
     def __init__(self, target_size):
@@ -49,5 +49,5 @@ class ScreenEye:
                     pass
                 del picture
                 gc.collect()
-        print("Скриншот сохранён:", save_path)
+        print("РЎРєСЂРёРЅС€РѕС‚ СЃРѕС…СЂР°РЅС‘РЅ:", save_path)
         return save_path

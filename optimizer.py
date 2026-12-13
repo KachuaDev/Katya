@@ -1,4 +1,4 @@
-# -*- coding: cp1251 -*-
+# -*- coding: utf-8 -*-
 
 
 class Optimizer:
@@ -14,12 +14,12 @@ class Optimizer:
             return 8.0
 
     def check_ram(self):
-        print("Твоя память:", self.ram_gb, "ГБ")
+        print("РўРІРѕСЏ РїР°РјСЏС‚СЊ:", self.ram_gb, "Р“Р‘")
         if self.ram_gb <= 8.5:
-            print("Включена сжатая модель Qwen3-VL 2B")
+            print("Р’РєР»СЋС‡РµРЅР° СЃР¶Р°С‚Р°СЏ РјРѕРґРµР»СЊ Qwen3-VL 2B")
             self.model_name = "qwen3-vl:2b"
         else:
-            print("Включена полная версия")
+            print("Р’РєР»СЋС‡РµРЅР° РїРѕР»РЅР°СЏ РІРµСЂСЃРёСЏ")
             self.model_name = "qwen3-vl:4b"
 
     def get_texture_size(self):

@@ -1,4 +1,4 @@
-# -*- coding: cp1251 -*-
+п»ї# -*- coding: utf-8 -*-
 import ctypes
 import datetime
 import difflib
@@ -20,7 +20,7 @@ import urllib.request
 import uuid
 import webbrowser
 
-# --- Защита от повторного запуска: второй экземпляр не создаёт новое окно ---
+# --- Р—Р°С‰РёС‚Р° РѕС‚ РїРѕРІС‚РѕСЂРЅРѕРіРѕ Р·Р°РїСѓСЃРєР°: РІС‚РѕСЂРѕР№ СЌРєР·РµРјРїР»СЏСЂ РЅРµ СЃРѕР·РґР°С‘С‚ РЅРѕРІРѕРµ РѕРєРЅРѕ ---
 _INSTANCE_MUTEX = None
 
 
@@ -31,7 +31,7 @@ def _bring_existing_to_front():
         user32.FindWindowW.restype = ctypes.c_void_p
         hwnd = 0
         for _title in (
-        "Катя 3.0", "Катя 2.15", "Катя 2.14", "Катя 2.13", "Катя 2.12"
+        "РљР°С‚СЏ 3.0", "РљР°С‚СЏ 2.15", "РљР°С‚СЏ 2.14", "РљР°С‚СЏ 2.13", "РљР°С‚СЏ 2.12"
     ):
             hwnd = user32.FindWindowW(None, _title)
             if hwnd:
@@ -44,7 +44,7 @@ def _bring_existing_to_front():
 
 
 def _acquire_single_instance():
-    """Системный замок Windows: второй процесс сразу завершается."""
+    """РЎРёСЃС‚РµРјРЅС‹Р№ Р·Р°РјРѕРє Windows: РІС‚РѕСЂРѕР№ РїСЂРѕС†РµСЃСЃ СЃСЂР°Р·Сѓ Р·Р°РІРµСЂС€Р°РµС‚СЃСЏ."""
     global _INSTANCE_MUTEX
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -69,7 +69,7 @@ def _acquire_single_instance():
 
 if not _acquire_single_instance():
     sys.exit(0)
-# --- конец защиты от повторного запуска ---
+# --- РєРѕРЅРµС† Р·Р°С‰РёС‚С‹ РѕС‚ РїРѕРІС‚РѕСЂРЅРѕРіРѕ Р·Р°РїСѓСЃРєР° ---
 
 from PIL import Image, ImageTk, ImageEnhance
 
@@ -88,7 +88,7 @@ os.chdir(BASE_DIR)
 
 from optimizer import Optimizer
 from eye import ScreenEye
-from brain import AiBrain
+from brain import AiBrain, get_hwid
 from voice import VoiceEar, VoiceMouth
 from apps import AppLauncher
 from music import MusicPlayer, MUSIC_EMPTY
@@ -114,9 +114,6 @@ YELLOW = "#fbbf24"
 DARK_TEXT = "#081018"
 
 LICENSE_FILE = os.path.join(BASE_DIR, "license.key")
-KEY_SALT = "KATYA_SECRET_2026"
-LICENSE_TERMS = (1, 3, 6, 12)
-PRO_UNTIL = None
 EULA_FLAG = os.path.join(BASE_DIR, "eula_accepted.flag")
 EULA_FALLBACK_FLAG = os.path.join(
     os.environ.get("PUBLIC") or r"C:\Users\Public",
@@ -124,88 +121,41 @@ EULA_FALLBACK_FLAG = os.path.join(
     "eula_accepted.flag",
 )
 
-
-def key_hash(months, date_str):
-    raw = "%dM-%s-%s" % (months, date_str, KEY_SALT)
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:4].upper()
+PRO_UNTIL = None
 
 
-def parse_key(raw):
-    key = (raw or "").strip().upper()
-    parts = key.split("-")
-    if len(parts) != 4 or parts[0] != "KATYA":
-        return None
-    term = parts[1]
-    if len(term) < 2 or not term.endswith("M") or not term[:-1].isdigit():
-        return None
-    months = int(term[:-1])
-    if months not in LICENSE_TERMS:
-        return None
-    date_str = parts[2]
-    if len(date_str) != 8 or not date_str.isdigit():
-        return None
+# ---------- РЁРёС„СЂРѕРІР°РЅРёРµ РїР°СЂРѕР»СЏ Pro СЃ РїСЂРёРІСЏР·РєРѕР№ Рє HWID ----------
+def _xor_bytes(data: bytes, key: bytes) -> bytes:
+    return bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+
+
+def _hwid_salt(hwid: str) -> bytes:
+    return hashlib.sha256(("KATYA-HWID-SALT-" + hwid).encode("utf-8")).digest()
+
+
+def encrypt_pro_password(password: str, hwid: str) -> str:
+    """РЁРёС„СЂСѓРµС‚ РїР°СЂРѕР»СЊ Pro РґР»СЏ С…СЂР°РЅРµРЅРёСЏ РІ license.key."""
+    import base64
+
+    raw = password.encode("utf-8")
+    encrypted = _xor_bytes(raw, _hwid_salt(hwid))
+    return base64.b64encode(encrypted).decode("ascii")
+
+
+def decrypt_pro_password(encrypted: str, hwid: str) -> str:
+    """Р Р°СЃС€РёС„СЂРѕРІС‹РІР°РµС‚ РїР°СЂРѕР»СЊ Pro РёР· license.key. Р’РѕР·РІСЂР°С‰Р°РµС‚ '' РїСЂРё РѕС€РёР±РєРµ."""
+    import base64
+
     try:
-        expiry = datetime.date(
-            int(date_str[:4]), int(date_str[4:6]), int(date_str[6:8])
-        )
-    except ValueError:
-        return None
-    if key_hash(months, date_str) != parts[3]:
-        return None
-    return months, expiry
-
-
-def internet_date():
-    for url in ("https://ya.ru", "https://sber.ru"):
-        try:
-            request = urllib.request.Request(
-                url,
-                method="HEAD",
-                headers={"User-Agent": "Katya/3.0"},
-            )
-            with urllib.request.urlopen(request, timeout=3) as response:
-                header = response.headers.get("Date")
-            if not header:
-                continue
-            parsed = email.utils.parsedate_to_datetime(header)
-            if parsed is not None:
-                return parsed.date()
-        except Exception:
-            continue
-    return datetime.date.today()
-
-
-def key_expiry(raw):
-    parsed = parse_key(raw)
-    if parsed is None:
-        return None
-    _months, expiry = parsed
-    if expiry < internet_date():
-        return None
-    return expiry
-
-
-def license_expiry():
-    if not os.path.exists(LICENSE_FILE):
-        return None
-    try:
-        with open(LICENSE_FILE, "r", encoding="utf-8") as handle:
-            key = handle.read().strip()
+        raw = base64.b64decode(encrypted.encode("ascii"))
+        decrypted = _xor_bytes(raw, _hwid_salt(hwid))
+        return decrypted.decode("utf-8").strip()
     except Exception:
-        return None
-    return key_expiry(key)
+        return ""
 
 
-def save_license(key):
-    try:
-        with open(LICENSE_FILE, "w", encoding="utf-8") as handle:
-            handle.write(key.strip().upper() + "\n")
-        return True
-    except Exception:
-        return False
-
-
-def read_license_key():
+def read_license_key() -> str:
+    """Р§РёС‚Р°РµС‚ Р·Р°С€РёС„СЂРѕРІР°РЅРЅС‹Р№ РїР°СЂРѕР»СЊ Pro РёР· license.key."""
     if not os.path.exists(LICENSE_FILE):
         return ""
     try:
@@ -215,6 +165,45 @@ def read_license_key():
         return ""
 
 
+def save_license(encrypted_password: str) -> bool:
+    try:
+        with open(LICENSE_FILE, "w", encoding="utf-8") as handle:
+            handle.write(encrypted_password + "\n")
+        return True
+    except Exception:
+        return False
+
+
+def clear_license():
+    try:
+        if os.path.exists(LICENSE_FILE):
+            os.remove(LICENSE_FILE)
+    except Exception:
+        pass
+
+
+def refresh_pro_status():
+    """
+    РџСЂРё Р·Р°РїСѓСЃРєРµ: РµСЃР»Рё license.key СЃСѓС‰РµСЃС‚РІСѓРµС‚, РїС‹С‚Р°РµРјСЃСЏ СЂР°СЃС€РёС„СЂРѕРІР°С‚СЊ РїР°СЂРѕР»СЊ
+    Рё РІРєР»СЋС‡РёС‚СЊ Pro С‡РµСЂРµР· brain.set_pro(True, password).
+    """
+    global PRO_UNTIL
+    encrypted = read_license_key()
+    if not encrypted:
+        PRO_UNTIL = None
+        brain.set_pro(False)
+        return PRO_UNTIL
+
+    hwid = get_hwid()
+    password = decrypt_pro_password(encrypted, hwid)
+    if password and brain.set_pro(True, password):
+        PRO_UNTIL = "Р°РєС‚РёРІРµРЅ"
+    else:
+        PRO_UNTIL = None
+        brain.set_pro(False)
+    return PRO_UNTIL
+
+
 opt = Optimizer()
 opt.check_ram()
 
@@ -222,21 +211,9 @@ size = opt.get_texture_size()
 eye = ScreenEye(size)
 brain = AiBrain(opt.model_name)
 
-
-def refresh_pro_status():
-    global PRO_UNTIL
-    key = read_license_key()
-    expiry = key_expiry(key) if key else None
-    if expiry is not None:
-        PRO_UNTIL = expiry
-        brain.set_pro(True, key)
-    else:
-        PRO_UNTIL = None
-        brain.set_pro(False, "")
-    return PRO_UNTIL
-
-
+# РџСЂРѕРІРµСЂСЏРµРј СЃРѕС…СЂР°РЅС‘РЅРЅС‹Р№ Pro-РїР°СЂРѕР»СЊ РїСЂРё СЃС‚Р°СЂС‚Рµ
 refresh_pro_status()
+
 ear = VoiceEar()
 mouth = VoiceMouth()
 launcher = AppLauncher(scan_now=False)
@@ -254,6 +231,9 @@ _listen_lock = threading.Lock()
 _last_navigator_tip = ""
 _last_navigator_at = 0.0
 
+# --- С€С‚СѓСЂРјР°РЅ ---
+navigator_thread = None
+navigator_stop = threading.Event()
 
 _speaking = threading.Event()
 
@@ -334,7 +314,7 @@ def _warm_up():
 threading.Thread(target=_warm_up, daemon=True).start()
 
 window = tkinter.Tk()
-window.title("Катя 3.0")
+window.title("РљР°С‚СЏ 3.0")
 window.geometry("%dx%d" % (WIDTH, HEIGHT))
 window.configure(bg=BG)
 window.attributes("-topmost", True)
@@ -370,28 +350,28 @@ def make_button(parent, text, command, bg, fg, hover, **kwargs):
 
 
 EULA_TEXT = (
-    "ПОЛЬЗОВАТЕЛЬСКОЕ СОГЛАШЕНИЕ (EULA)\n"
-    "Программа «Катя 3.0» - голосовой помощник для Windows.\n\n"
-    "1. Программа предоставляется «как есть». Разработчик не гарантирует "
-    "бесперебойную работу, совместимость со всеми программами и отсутствие "
-    "ошибок.\n\n"
-    "2. Голосовые команды могут открывать программы, менять громкость, "
-    "управлять музыкой, делать снимки экрана и отправлять запросы в интернет. "
-    "Используйте программу на свой риск и не оставляйте её без присмотра "
-    "рядом с важными данными.\n\n"
-    "3. Разработчик не несёт ответственности за любые прямые или косвенные "
-    "последствия использования программы, включая потерю данных, сбои "
-    "системы, блокировки аккаунтов и игровые последствия.\n\n"
-    "4. Активированные лицензионные ключи возврату и обмену не подлежат. "
-    "Ключ привязывается к компьютеру при первой активации. Передача ключа "
-    "третьим лицам и попытки обхода защиты запрещены.\n\n"
-    "5. Для работы Pro-режима приложение отправляет на сервер лицензионный "
-    "ключ, идентификатор компьютера (HWID) и текст запроса. Данные "
-    "используются только для проверки лицензии и получения ответа.\n\n"
-    "6. Бесплатный режим работает через локальную модель Ollama или "
-    "бесплатный облачный резерв. Качество ответов зависит от выбранной "
-    "модели и интернета.\n\n"
-    "7. Продолжая, вы подтверждаете, что прочитали условия и принимаете их."
+    "РџРћР›Р¬Р—РћР’РђРўР•Р›Р¬РЎРљРћР• РЎРћР“Р›РђРЁР•РќРР• (EULA)\n"
+    "РџСЂРѕРіСЂР°РјРјР° В«РљР°С‚СЏ 3.0В» - РіРѕР»РѕСЃРѕРІРѕР№ РїРѕРјРѕС‰РЅРёРє РґР»СЏ Windows.\n\n"
+    "1. РџСЂРѕРіСЂР°РјРјР° РїСЂРµРґРѕСЃС‚Р°РІР»СЏРµС‚СЃСЏ В«РєР°Рє РµСЃС‚СЊВ». Р Р°Р·СЂР°Р±РѕС‚С‡РёРє РЅРµ РіР°СЂР°РЅС‚РёСЂСѓРµС‚ "
+    "Р±РµСЃРїРµСЂРµР±РѕР№РЅСѓСЋ СЂР°Р±РѕС‚Сѓ, СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚СЊ СЃРѕ РІСЃРµРјРё РїСЂРѕРіСЂР°РјРјР°РјРё Рё РѕС‚СЃСѓС‚СЃС‚РІРёРµ "
+    "РѕС€РёР±РѕРє.\n\n"
+    "2. Р“РѕР»РѕСЃРѕРІС‹Рµ РєРѕРјР°РЅРґС‹ РјРѕРіСѓС‚ РѕС‚РєСЂС‹РІР°С‚СЊ РїСЂРѕРіСЂР°РјРјС‹, РјРµРЅСЏС‚СЊ РіСЂРѕРјРєРѕСЃС‚СЊ, "
+    "СѓРїСЂР°РІР»СЏС‚СЊ РјСѓР·С‹РєРѕР№, РґРµР»Р°С‚СЊ СЃРЅРёРјРєРё СЌРєСЂР°РЅР° Рё РѕС‚РїСЂР°РІР»СЏС‚СЊ Р·Р°РїСЂРѕСЃС‹ РІ РёРЅС‚РµСЂРЅРµС‚. "
+    "РСЃРїРѕР»СЊР·СѓР№С‚Рµ РїСЂРѕРіСЂР°РјРјСѓ РЅР° СЃРІРѕР№ СЂРёСЃРє Рё РЅРµ РѕСЃС‚Р°РІР»СЏР№С‚Рµ РµС‘ Р±РµР· РїСЂРёСЃРјРѕС‚СЂР° "
+    "СЂСЏРґРѕРј СЃ РІР°Р¶РЅС‹РјРё РґР°РЅРЅС‹РјРё.\n\n"
+    "3. Р Р°Р·СЂР°Р±РѕС‚С‡РёРє РЅРµ РЅРµСЃС‘С‚ РѕС‚РІРµС‚СЃС‚РІРµРЅРЅРѕСЃС‚Рё Р·Р° Р»СЋР±С‹Рµ РїСЂСЏРјС‹Рµ РёР»Рё РєРѕСЃРІРµРЅРЅС‹Рµ "
+    "РїРѕСЃР»РµРґСЃС‚РІРёСЏ РёСЃРїРѕР»СЊР·РѕРІР°РЅРёСЏ РїСЂРѕРіСЂР°РјРјС‹, РІРєР»СЋС‡Р°СЏ РїРѕС‚РµСЂСЋ РґР°РЅРЅС‹С…, СЃР±РѕРё "
+    "СЃРёСЃС‚РµРјС‹, Р±Р»РѕРєРёСЂРѕРІРєРё Р°РєРєР°СѓРЅС‚РѕРІ Рё РёРіСЂРѕРІС‹Рµ РїРѕСЃР»РµРґСЃС‚РІРёСЏ.\n\n"
+    "4. РђРєС‚РёРІРёСЂРѕРІР°РЅРЅС‹Рµ Р»РёС†РµРЅР·РёРѕРЅРЅС‹Рµ РєР»СЋС‡Рё РІРѕР·РІСЂР°С‚Сѓ Рё РѕР±РјРµРЅСѓ РЅРµ РїРѕРґР»РµР¶Р°С‚. "
+    "РљР»СЋС‡ РїСЂРёРІСЏР·С‹РІР°РµС‚СЃСЏ Рє РєРѕРјРїСЊСЋС‚РµСЂСѓ РїСЂРё РїРµСЂРІРѕР№ Р°РєС‚РёРІР°С†РёРё. РџРµСЂРµРґР°С‡Р° РєР»СЋС‡Р° "
+    "С‚СЂРµС‚СЊРёРј Р»РёС†Р°Рј Рё РїРѕРїС‹С‚РєРё РѕР±С…РѕРґР° Р·Р°С‰РёС‚С‹ Р·Р°РїСЂРµС‰РµРЅС‹.\n\n"
+    "5. Р”Р»СЏ СЂР°Р±РѕС‚С‹ Pro-СЂРµР¶РёРјР° РїСЂРёР»РѕР¶РµРЅРёРµ РѕС‚РїСЂР°РІР»СЏРµС‚ РІ GigaChat API РЎР±РµСЂР° "
+    "С‚РµРєСЃС‚ Р·Р°РїСЂРѕСЃР° Рё СЃРєСЂРёРЅС€РѕС‚ (РµСЃР»Рё РѕРЅ РЅСѓР¶РµРЅ). Р”Р°РЅРЅС‹Рµ РёСЃРїРѕР»СЊР·СѓСЋС‚СЃСЏ С‚РѕР»СЊРєРѕ "
+    "РґР»СЏ РїРѕР»СѓС‡РµРЅРёСЏ РѕС‚РІРµС‚Р°.\n\n"
+    "6. Р‘РµСЃРїР»Р°С‚РЅС‹Р№ СЂРµР¶РёРј СЂР°Р±РѕС‚Р°РµС‚ С‡РµСЂРµР· Р»РѕРєР°Р»СЊРЅСѓСЋ РјРѕРґРµР»СЊ Ollama РёР»Рё "
+    "Р±РµСЃРїР»Р°С‚РЅС‹Р№ РѕР±Р»Р°С‡РЅС‹Р№ СЂРµР·РµСЂРІ. РљР°С‡РµСЃС‚РІРѕ РѕС‚РІРµС‚РѕРІ Р·Р°РІРёСЃРёС‚ РѕС‚ РІС‹Р±СЂР°РЅРЅРѕР№ "
+    "РјРѕРґРµР»Рё Рё РёРЅС‚РµСЂРЅРµС‚Р°.\n\n"
+    "7. РџСЂРѕРґРѕР»Р¶Р°СЏ, РІС‹ РїРѕРґС‚РІРµСЂР¶РґР°РµС‚Рµ, С‡С‚Рѕ РїСЂРѕС‡РёС‚Р°Р»Рё СѓСЃР»РѕРІРёСЏ Рё РїСЂРёРЅРёРјР°РµС‚Рµ РёС…."
 )
 
 
@@ -417,12 +397,12 @@ def _save_eula_acceptance():
 
 
 def maybe_show_eula():
-    """Показывает модальное соглашение при первом запуске."""
+    """РџРѕРєР°Р·С‹РІР°РµС‚ РјРѕРґР°Р»СЊРЅРѕРµ СЃРѕРіР»Р°С€РµРЅРёРµ РїСЂРё РїРµСЂРІРѕРј Р·Р°РїСѓСЃРєРµ."""
     if _eula_accepted():
         return True
     accepted = {"value": False}
     win = tkinter.Toplevel(window)
-    win.title("Лицензионное соглашение - Катя 3.0")
+    win.title("Р›РёС†РµРЅР·РёРѕРЅРЅРѕРµ СЃРѕРіР»Р°С€РµРЅРёРµ - РљР°С‚СЏ 3.0")
     win.configure(bg=BG)
     win.geometry("580x560")
     win.resizable(False, False)
@@ -440,14 +420,14 @@ def maybe_show_eula():
 
     tkinter.Label(
         win,
-        text="КАТЯ 3.0",
+        text="РљРђРўРЇ 3.0",
         bg=BG,
         fg=TEXT,
         font=(FONT, 20, "bold"),
     ).pack(anchor="w", padx=20, pady=(18, 2))
     tkinter.Label(
         win,
-        text="Перед началом работы примите условия использования",
+        text="РџРµСЂРµРґ РЅР°С‡Р°Р»РѕРј СЂР°Р±РѕС‚С‹ РїСЂРёРјРёС‚Рµ СѓСЃР»РѕРІРёСЏ РёСЃРїРѕР»СЊР·РѕРІР°РЅРёСЏ",
         bg=BG,
         fg=MUTED,
         font=(FONT, 9),
@@ -479,7 +459,7 @@ def maybe_show_eula():
 
     decline_button = make_button(
         buttons,
-        "Отказываюсь",
+        "РћС‚РєР°Р·С‹РІР°СЋСЃСЊ",
         decline,
         "#2a1b1f",
         "#fda4af",
@@ -490,7 +470,7 @@ def maybe_show_eula():
     decline_button.pack(side="left")
     accept_button = make_button(
         buttons,
-        "Принимаю",
+        "РџСЂРёРЅРёРјР°СЋ",
         accept,
         GREEN,
         DARK_TEXT,
@@ -753,34 +733,34 @@ def _read_clipboard_text():
 
 
 _NUMBER_WORDS = {
-    "ноль": 0,
-    "один": 1,
-    "одну": 1,
-    "одна": 1,
-    "два": 2,
-    "две": 2,
-    "три": 3,
-    "четыре": 4,
-    "пять": 5,
-    "шесть": 6,
-    "семь": 7,
-    "восемь": 8,
-    "девять": 9,
-    "десять": 10,
-    "одиннадцать": 11,
-    "двенадцать": 12,
-    "тринадцать": 13,
-    "четырнадцать": 14,
-    "пятнадцать": 15,
-    "шестнадцать": 16,
-    "семнадцать": 17,
-    "восемнадцать": 18,
-    "девятнадцать": 19,
-    "двадцать": 20,
-    "тридцать": 30,
-    "сорок": 40,
-    "пятьдесят": 50,
-    "шестьдесят": 60,
+    "РЅРѕР»СЊ": 0,
+    "РѕРґРёРЅ": 1,
+    "РѕРґРЅСѓ": 1,
+    "РѕРґРЅР°": 1,
+    "РґРІР°": 2,
+    "РґРІРµ": 2,
+    "С‚СЂРё": 3,
+    "С‡РµС‚С‹СЂРµ": 4,
+    "РїСЏС‚СЊ": 5,
+    "С€РµСЃС‚СЊ": 6,
+    "СЃРµРјСЊ": 7,
+    "РІРѕСЃРµРјСЊ": 8,
+    "РґРµРІСЏС‚СЊ": 9,
+    "РґРµСЃСЏС‚СЊ": 10,
+    "РѕРґРёРЅРЅР°РґС†Р°С‚СЊ": 11,
+    "РґРІРµРЅР°РґС†Р°С‚СЊ": 12,
+    "С‚СЂРёРЅР°РґС†Р°С‚СЊ": 13,
+    "С‡РµС‚С‹СЂРЅР°РґС†Р°С‚СЊ": 14,
+    "РїСЏС‚РЅР°РґС†Р°С‚СЊ": 15,
+    "С€РµСЃС‚РЅР°РґС†Р°С‚СЊ": 16,
+    "СЃРµРјРЅР°РґС†Р°С‚СЊ": 17,
+    "РІРѕСЃРµРјРЅР°РґС†Р°С‚СЊ": 18,
+    "РґРµРІСЏС‚РЅР°РґС†Р°С‚СЊ": 19,
+    "РґРІР°РґС†Р°С‚СЊ": 20,
+    "С‚СЂРёРґС†Р°С‚СЊ": 30,
+    "СЃРѕСЂРѕРє": 40,
+    "РїСЏС‚СЊРґРµСЃСЏС‚": 50,
+    "С€РµСЃС‚СЊРґРµСЃСЏС‚": 60,
 }
 
 _timers = []
@@ -800,11 +780,11 @@ def _timer_fire(label, reminder):
     except Exception:
         pass
     if reminder:
-        add_message("Катя", "Напоминаю: %s" % reminder)
-        say_text("Напоминаю: %s" % reminder)
+        add_message("РљР°С‚СЏ", "РќР°РїРѕРјРёРЅР°СЋ: %s" % reminder)
+        say_text("РќР°РїРѕРјРёРЅР°СЋ: %s" % reminder)
     else:
-        add_message("Катя", "Таймер на %s сработал." % label)
-        say_text("Таймер сработал!")
+        add_message("РљР°С‚СЏ", "РўР°Р№РјРµСЂ РЅР° %s СЃСЂР°Р±РѕС‚Р°Р»." % label)
+        say_text("РўР°Р№РјРµСЂ СЃСЂР°Р±РѕС‚Р°Р»!")
 
 
 def _start_timer(seconds, label, reminder=""):
@@ -828,58 +808,58 @@ def _cancel_timers():
 
 
 def _clipboard_command(low):
-    if "буфер" not in low and "буфере" not in low:
+    if "Р±СѓС„РµСЂ" not in low and "Р±СѓС„РµСЂРµ" not in low:
         return None
     explain = any(
         word in low
-        for word in ("объясни", "поясни", "расшифруй", "что в буфере")
+        for word in ("РѕР±СЉСЏСЃРЅРё", "РїРѕСЏСЃРЅРё", "СЂР°СЃС€РёС„СЂСѓР№", "С‡С‚Рѕ РІ Р±СѓС„РµСЂРµ")
     )
     translate = any(
-        word in low for word in ("переведи", "перевод", "перевести")
+        word in low for word in ("РїРµСЂРµРІРµРґРё", "РїРµСЂРµРІРѕРґ", "РїРµСЂРµРІРµСЃС‚Рё")
     )
     if not explain and not translate:
         return None
     text = _read_clipboard_text().strip()
     if not text:
-        return "Буфер обмена пуст или там не текст."
+        return "Р‘СѓС„РµСЂ РѕР±РјРµРЅР° РїСѓСЃС‚ РёР»Рё С‚Р°Рј РЅРµ С‚РµРєСЃС‚."
     if len(text) > 3000:
         text = text[:3000] + "..."
     if translate:
-        has_cyrillic = bool(re.search(r"[а-яА-Я]", text))
+        has_cyrillic = bool(re.search(r"[Р°-СЏРђ-РЇ]", text))
         has_latin = bool(re.search(r"[a-zA-Z]", text))
-        target = "русский" if has_latin and not has_cyrillic else "английский"
+        target = "СЂСѓСЃСЃРєРёР№" if has_latin and not has_cyrillic else "Р°РЅРіР»РёР№СЃРєРёР№"
         prompt = (
-            "Переведи текст на %s. Верни только перевод, без пояснений.\n\n%s"
+            "РџРµСЂРµРІРµРґРё С‚РµРєСЃС‚ РЅР° %s. Р’РµСЂРЅРё С‚РѕР»СЊРєРѕ РїРµСЂРµРІРѕРґ, Р±РµР· РїРѕСЏСЃРЅРµРЅРёР№.\n\n%s"
             % (target, text)
         )
         return brain.chat_only(prompt)
     prompt = (
-        "Объясни простыми словами, что написано в тексте из буфера обмена. "
-        "Ответь по-русски, коротко и по делу.\n\n%s" % text
+        "РћР±СЉСЏСЃРЅРё РїСЂРѕСЃС‚С‹РјРё СЃР»РѕРІР°РјРё, С‡С‚Рѕ РЅР°РїРёСЃР°РЅРѕ РІ С‚РµРєСЃС‚Рµ РёР· Р±СѓС„РµСЂР° РѕР±РјРµРЅР°. "
+        "РћС‚РІРµС‚СЊ РїРѕ-СЂСѓСЃСЃРєРё, РєРѕСЂРѕС‚РєРѕ Рё РїРѕ РґРµР»Сѓ.\n\n%s" % text
     )
     return brain.chat_only(prompt)
 
 
 def _timer_command(low):
     cancel_verbs = (
-        "отмени",
-        "отменить",
-        "стоп",
-        "останови",
-        "убери",
-        "сбрось",
+        "РѕС‚РјРµРЅРё",
+        "РѕС‚РјРµРЅРёС‚СЊ",
+        "СЃС‚РѕРї",
+        "РѕСЃС‚Р°РЅРѕРІРё",
+        "СѓР±РµСЂРё",
+        "СЃР±СЂРѕСЃСЊ",
         "cancel",
     )
-    if "таймер" in low and any(word in low for word in cancel_verbs):
+    if "С‚Р°Р№РјРµСЂ" in low and any(word in low for word in cancel_verbs):
         count = _cancel_timers()
         if count:
-            return "Отменила таймеров: %d." % count
-        return "Активных таймеров нет."
-    if "таймер" not in low and "напомни" not in low:
+            return "РћС‚РјРµРЅРёР»Р° С‚Р°Р№РјРµСЂРѕРІ: %d." % count
+        return "РђРєС‚РёРІРЅС‹С… С‚Р°Р№РјРµСЂРѕРІ РЅРµС‚."
+    if "С‚Р°Р№РјРµСЂ" not in low and "РЅР°РїРѕРјРЅРё" not in low:
         return None
     match = re.search(
-        r"(?:таймер\w*|напомни\w*)\s*(?:на|через)?\s*"
-        r"(\d+|[а-я]+)\s*(секунд\w*|сек|минут\w*|мин|час\w*|ч)\b(.*)$",
+        r"(?:С‚Р°Р№РјРµСЂ\w*|РЅР°РїРѕРјРЅРё\w*)\s*(?:РЅР°|С‡РµСЂРµР·)?\s*"
+        r"(\d+|[Р°-СЏ]+)\s*(СЃРµРєСѓРЅРґ\w*|СЃРµРє|РјРёРЅСѓС‚\w*|РјРёРЅ|С‡Р°СЃ\w*|С‡)\b(.*)$",
         low,
     )
     if match:
@@ -888,57 +868,57 @@ def _timer_command(low):
         tail = (match.group(3) or "").strip(" .,!?:;-")
     else:
         fallback = re.search(
-            r"таймер\w*\s*(?:на|через)?\s*(\d+)\b", low
+            r"С‚Р°Р№РјРµСЂ\w*\s*(?:РЅР°|С‡РµСЂРµР·)?\s*(\d+)\b", low
         )
         if not fallback:
             return None
         number = int(fallback.group(1))
-        unit = "минут"
+        unit = "РјРёРЅСѓС‚"
         tail = ""
     if number is None or number <= 0:
-        return "Не поняла длительность таймера."
-    if unit.startswith("сек"):
+        return "РќРµ РїРѕРЅСЏР»Р° РґР»РёС‚РµР»СЊРЅРѕСЃС‚СЊ С‚Р°Р№РјРµСЂР°."
+    if unit.startswith("СЃРµРє"):
         seconds = number
-    elif unit.startswith("час") or unit.startswith("ч"):
+    elif unit.startswith("С‡Р°СЃ") or unit.startswith("С‡"):
         seconds = number * 3600
     else:
         seconds = number * 60
     if seconds > 24 * 3600:
-        return "Слишком долгий таймер. Максимум - 24 часа."
+        return "РЎР»РёС€РєРѕРј РґРѕР»РіРёР№ С‚Р°Р№РјРµСЂ. РњР°РєСЃРёРјСѓРј - 24 С‡Р°СЃР°."
     if seconds < 60:
-        label = "%d сек" % seconds
+        label = "%d СЃРµРє" % seconds
     elif seconds < 3600:
-        label = "%d мин" % (seconds // 60)
+        label = "%d РјРёРЅ" % (seconds // 60)
     else:
-        label = "%d ч" % (seconds // 3600)
-    tail = re.sub(r"^(пожалуйста|плиз|пж)\b\s*", "", tail)
-    tail = re.sub(r"\b(пожалуйста|плиз|пж)$", "", tail).strip(" .,!?:;-")
+        label = "%d С‡" % (seconds // 3600)
+    tail = re.sub(r"^(РїРѕР¶Р°Р»СѓР№СЃС‚Р°|РїР»РёР·|РїР¶)\b\s*", "", tail)
+    tail = re.sub(r"\b(РїРѕР¶Р°Р»СѓР№СЃС‚Р°|РїР»РёР·|РїР¶)$", "", tail).strip(" .,!?:;-")
     _start_timer(seconds, label, tail)
     if tail:
-        return "Напомню через %s: %s." % (label, tail)
-    return "Таймер на %s поставлен." % label
+        return "РќР°РїРѕРјРЅСЋ С‡РµСЂРµР· %s: %s." % (label, tail)
+    return "РўР°Р№РјРµСЂ РЅР° %s РїРѕСЃС‚Р°РІР»РµРЅ." % label
 
 
 def _pc_load_command(low):
     triggers = (
-        "нагрузк",
-        "загрузк",
-        "проверь пк",
-        "проверь компьютер",
-        "проверь систему",
-        "состояние пк",
-        "состояние компьютера",
-        "сколько памяти",
-        "свободная память",
-        "оперативная память",
-        "загрузка процессора",
-        "что с компьютером",
+        "РЅР°РіСЂСѓР·Рє",
+        "Р·Р°РіСЂСѓР·Рє",
+        "РїСЂРѕРІРµСЂСЊ РїРє",
+        "РїСЂРѕРІРµСЂСЊ РєРѕРјРїСЊСЋС‚РµСЂ",
+        "РїСЂРѕРІРµСЂСЊ СЃРёСЃС‚РµРјСѓ",
+        "СЃРѕСЃС‚РѕСЏРЅРёРµ РїРє",
+        "СЃРѕСЃС‚РѕСЏРЅРёРµ РєРѕРјРїСЊСЋС‚РµСЂР°",
+        "СЃРєРѕР»СЊРєРѕ РїР°РјСЏС‚Рё",
+        "СЃРІРѕР±РѕРґРЅР°СЏ РїР°РјСЏС‚СЊ",
+        "РѕРїРµСЂР°С‚РёРІРЅР°СЏ РїР°РјСЏС‚СЊ",
+        "Р·Р°РіСЂСѓР·РєР° РїСЂРѕС†РµСЃСЃРѕСЂР°",
+        "С‡С‚Рѕ СЃ РєРѕРјРїСЊСЋС‚РµСЂРѕРј",
     )
     if not any(word in low for word in triggers):
         return None
-    if any(word in low for word in ("найди", "поищи", "загугли", "погугли")):
+    if any(word in low for word in ("РЅР°Р№РґРё", "РїРѕРёС‰Рё", "Р·Р°РіСѓРіР»Рё", "РїРѕРіСѓРіР»Рё")):
         return None
-    if any(word in low for word in ("открой", "запусти")):
+    if any(word in low for word in ("РѕС‚РєСЂРѕР№", "Р·Р°РїСѓСЃС‚Рё")):
         return None
     try:
         import psutil
@@ -947,50 +927,50 @@ def _pc_load_command(low):
         memory = psutil.virtual_memory()
         free_gb = memory.available / (1024 ** 3)
         return (
-            "Процессор загружен на %d%%, память - на %d%% "
-            "(свободно %.1f ГБ)." % (cpu, memory.percent, free_gb)
+            "РџСЂРѕС†РµСЃСЃРѕСЂ Р·Р°РіСЂСѓР¶РµРЅ РЅР° %d%%, РїР°РјСЏС‚СЊ - РЅР° %d%% "
+            "(СЃРІРѕР±РѕРґРЅРѕ %.1f Р“Р‘)." % (cpu, memory.percent, free_gb)
         )
     except Exception:
-        return "Не удалось получить данные о нагрузке ПК."
+        return "РќРµ СѓРґР°Р»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ РґР°РЅРЅС‹Рµ Рѕ РЅР°РіСЂСѓР·РєРµ РџРљ."
 
 
 def _volume_command(low):
-    if not any(word in low for word in ("громк", "звук", "мьют", "mute")):
+    if not any(word in low for word in ("РіСЂРѕРјРє", "Р·РІСѓРє", "РјСЊСЋС‚", "mute")):
         return None
     match = re.search(
-        r"(?:громкость|звук)\s*(?:на\s*)?(\d{1,3})\s*%?", low
+        r"(?:РіСЂРѕРјРєРѕСЃС‚СЊ|Р·РІСѓРє)\s*(?:РЅР°\s*)?(\d{1,3})\s*%?", low
     )
     if match:
         percent = max(0, min(100, int(match.group(1))))
         if _set_volume_percent(percent):
-            return "Громкость: %d%%." % percent
-        return "Не удалось изменить громкость."
+            return "Р“СЂРѕРјРєРѕСЃС‚СЊ: %d%%." % percent
+        return "РќРµ СѓРґР°Р»РѕСЃСЊ РёР·РјРµРЅРёС‚СЊ РіСЂРѕРјРєРѕСЃС‚СЊ."
     if re.search(
-        r"(выключи|отключи|убери)\s+(звук|громкость)|без звука|мьют|mute",
+        r"(РІС‹РєР»СЋС‡Рё|РѕС‚РєР»СЋС‡Рё|СѓР±РµСЂРё)\s+(Р·РІСѓРє|РіСЂРѕРјРєРѕСЃС‚СЊ)|Р±РµР· Р·РІСѓРєР°|РјСЊСЋС‚|mute",
         low,
     ):
         _set_mute(True)
-        return "Звук выключен."
+        return "Р—РІСѓРє РІС‹РєР»СЋС‡РµРЅ."
     if re.search(
-        r"(включи|верни)\s+(звук|громкость)|размьють|unmute", low
+        r"(РІРєР»СЋС‡Рё|РІРµСЂРЅРё)\s+(Р·РІСѓРє|РіСЂРѕРјРєРѕСЃС‚СЊ)|СЂР°Р·РјСЊСЋС‚СЊ|unmute", low
     ):
         _set_mute(False)
-        return "Звук включён."
-    if re.search(r"\b(громче|погромче)\b", low) or (
-        re.search(r"(прибавь|увеличь|добавь|сделай)", low)
-        and "громкость" in low
+        return "Р—РІСѓРє РІРєР»СЋС‡С‘РЅ."
+    if re.search(r"\b(РіСЂРѕРјС‡Рµ|РїРѕРіСЂРѕРјС‡Рµ)\b", low) or (
+        re.search(r"(РїСЂРёР±Р°РІСЊ|СѓРІРµР»РёС‡СЊ|РґРѕР±Р°РІСЊ|СЃРґРµР»Р°Р№)", low)
+        and "РіСЂРѕРјРєРѕСЃС‚СЊ" in low
     ):
         _change_volume(10)
-        return "Сделала громче."
-    if re.search(r"\b(тише|потише)\b", low) or (
-        re.search(r"(убавь|уменьши|сбавь|сделай)", low)
-        and "громкость" in low
+        return "РЎРґРµР»Р°Р»Р° РіСЂРѕРјС‡Рµ."
+    if re.search(r"\b(С‚РёС€Рµ|РїРѕС‚РёС€Рµ)\b", low) or (
+        re.search(r"(СѓР±Р°РІСЊ|СѓРјРµРЅСЊС€Рё|СЃР±Р°РІСЊ|СЃРґРµР»Р°Р№)", low)
+        and "РіСЂРѕРјРєРѕСЃС‚СЊ" in low
     ):
         _change_volume(-10)
-        return "Сделала тише."
+        return "РЎРґРµР»Р°Р»Р° С‚РёС€Рµ."
     current = _get_volume_percent()
     if current is not None:
-        return "Сейчас громкость %d%%." % current
+        return "РЎРµР№С‡Р°СЃ РіСЂРѕРјРєРѕСЃС‚СЊ %d%%." % current
     return None
 
 
@@ -1049,14 +1029,14 @@ title_wrap = tkinter.Frame(header, bg=BG)
 title_wrap.pack(side="left", fill="x", expand=True)
 tkinter.Label(
     title_wrap,
-    text="Катя 3.0",
+    text="РљР°С‚СЏ 3.0",
     bg=BG,
     fg=TEXT,
     font=(FONT, 20, "bold"),
 ).pack(anchor="w")
 tkinter.Label(
     title_wrap,
-    text="голосовой помощник на твоем ПК",
+    text="РіРѕР»РѕСЃРѕРІРѕР№ РїРѕРјРѕС‰РЅРёРє РЅР° С‚РІРѕРµРј РџРљ",
     bg=BG,
     fg=MUTED,
     font=(FONT, 9),
@@ -1071,7 +1051,7 @@ status_dot.pack(side="left", padx=(0, 6), pady=(4, 0))
 status_dot_id = status_dot.create_oval(1, 1, 9, 9, fill=GREEN, outline="")
 status_label = tkinter.Label(
     status_wrap,
-    text="на связи",
+    text="РЅР° СЃРІСЏР·Рё",
     bg=BG,
     fg=GREEN,
     font=(FONT, 9, "bold"),
@@ -1080,7 +1060,7 @@ status_label.pack(side="left")
 
 pro_button = make_button(
     header,
-    "Подписка Pro",
+    "РџРѕРґРїРёСЃРєР° Pro",
     lambda: open_pro_window(),
     "#2b1055",
     "#e9d5ff",
@@ -1093,7 +1073,7 @@ pro_button.pack(side="right", padx=(0, 12))
 
 support_button = make_button(
     header,
-    "Поддержка",
+    "РџРѕРґРґРµСЂР¶РєР°",
     lambda: open_support_window(),
     CARD_2,
     CYAN,
@@ -1108,14 +1088,14 @@ support_button.pack(side="right", padx=(0, 8))
 def update_topmost_button():
     if topmost_enabled:
         topmost_button.config(
-            text="Поверх окон: ВКЛ",
+            text="РџРѕРІРµСЂС… РѕРєРѕРЅ: Р’РљР›",
             fg=DARK_TEXT,
             bg=CYAN,
             activebackground=CYAN_HOVER,
         )
     else:
         topmost_button.config(
-            text="Поверх окон: ВЫКЛ",
+            text="РџРѕРІРµСЂС… РѕРєРѕРЅ: Р’Р«РљР›",
             fg="#ffd6a6",
             bg="#3a2412",
             activebackground="#4a2f18",
@@ -1130,15 +1110,14 @@ def toggle_topmost():
     except Exception:
         pass
     update_topmost_button()
-    state = "включено" if topmost_enabled else "выключено"
-    add_message("Система", "Окно поверх других: %s." % state)
+    state = "РІРєР»СЋС‡РµРЅРѕ" if topmost_enabled else "РІС‹РєР»СЋС‡РµРЅРѕ"
+    add_message("РЎРёСЃС‚РµРјР°", "РћРєРЅРѕ РїРѕРІРµСЂС… РґСЂСѓРіРёС…: %s." % state)
 
 
 def update_pro_button():
-    if brain.is_pro and PRO_UNTIL is not None:
-        label = "PRO до %s" % PRO_UNTIL.strftime("%d.%m.%Y")
+    if brain.is_pro:
         pro_button.config(
-            text=label,
+            text="PRO РђРљРўРР’Р•Рќ",
             bg=GREEN,
             fg=DARK_TEXT,
             activebackground="#10b981",
@@ -1147,7 +1126,7 @@ def update_pro_button():
         pro_button.bind("<Leave>", lambda _e: pro_button.config(bg=GREEN))
     else:
         pro_button.config(
-            text="Подписка Pro",
+            text="РџРѕРґРїРёСЃРєР° Pro",
             bg="#2b1055",
             fg="#e9d5ff",
             activebackground="#3b1a70",
@@ -1156,47 +1135,11 @@ def update_pro_button():
         pro_button.bind("<Leave>", lambda _e: pro_button.config(bg="#2b1055"))
 
 
-def _verify_saved_license():
-    key = read_license_key()
-    if not key:
-        return
-    result = brain.verify_license(key)
-    if result.get("ok"):
-        expiry = result.get("expiry")
-        if expiry is None:
-            return
-
-        def apply_ok():
-            global PRO_UNTIL
-            PRO_UNTIL = expiry
-            brain.set_pro(True, key)
-            update_pro_button()
-
-        try:
-            window.after(0, apply_ok)
-        except Exception:
-            pass
-    elif result.get("rejected"):
-        error = result.get("error") or "ключ привязан к другому ПК"
-
-        def apply_reject():
-            global PRO_UNTIL
-            PRO_UNTIL = None
-            brain.set_pro(False, "")
-            update_pro_button()
-            add_message("Система", "Pro отключён: %s" % error)
-
-        try:
-            window.after(0, apply_reject)
-        except Exception:
-            pass
-
-
 def open_pro_window():
     win = tkinter.Toplevel(window)
-    win.title("Подписка Pro")
+    win.title("РџРѕРґРїРёСЃРєР° Pro")
     win.configure(bg=BG)
-    win.geometry("420x540")
+    win.geometry("420x560")
     win.resizable(False, False)
     win.transient(window)
     win.grab_set()
@@ -1212,25 +1155,25 @@ def open_pro_window():
 
     tkinter.Label(
         card,
-        text="КАТЯ PRO",
+        text="РљРђРўРЇ PRO",
         bg=CARD,
         fg="#c4b5fd",
         font=(FONT, 18, "bold"),
     ).pack(anchor="w", padx=18, pady=(18, 4))
     tkinter.Label(
         card,
-        text="Нейроголос, офлайн-слух и облачный GigaChat",
+        text="РџСЂСЏРјРѕР№ GigaChat API РЎР±РµСЂР° + РЅРµР№СЂРѕРіРѕР»РѕСЃ + РѕС„Р»Р°Р№РЅ-СЃР»СѓС…",
         bg=CARD,
         fg=MUTED,
         font=(FONT, 9),
     ).pack(anchor="w", padx=18, pady=(0, 12))
 
     benefits = (
-        "• Живой нейроголос Светлана (edge-tts)\n"
-        "• Офлайн-слух Vosk без интернета\n"
-        "• Облачный GigaChat: ответы за секунды\n"
-        "• Анализ скриншотов игр\n"
-        "• Поддержка развития проекта"
+        "вЂў РџСЂСЏРјРѕР№ GigaChat API РЎР±РµСЂР° (GigaChat-2 / Pro)\n"
+        "вЂў РђРЅР°Р»РёР· СЃРєСЂРёРЅС€РѕС‚РѕРІ С‡РµСЂРµР· GigaChat-2-Pro\n"
+        "вЂў Р–РёРІРѕР№ РЅРµР№СЂРѕРіРѕР»РѕСЃ РЎРІРµС‚Р»Р°РЅР° (edge-tts)\n"
+        "вЂў РћС„Р»Р°Р№РЅ-СЃР»СѓС… Vosk Р±РµР· РёРЅС‚РµСЂРЅРµС‚Р°\n"
+        "вЂў РџРѕРґРґРµСЂР¶РєР° СЂР°Р·РІРёС‚РёСЏ РїСЂРѕРµРєС‚Р°"
     )
     tkinter.Label(
         card,
@@ -1241,27 +1184,9 @@ def open_pro_window():
         justify="left",
     ).pack(anchor="w", padx=18, pady=(0, 16))
 
-    def buy_key():
-        # Ссылка на товар Lava.top
-        webbrowser.open(
-            "https://app.lava.top/products/77eec7bf-fdad-4f93-ad69-c1db091fb214/c6dcc5d0-1762-40e0-bc31-5af88f7ea41f"
-        )
-
-    buy_button = make_button(
-        card,
-        "Купить ключ на Lava.top",
-        buy_key,
-        PINK,
-        DARK_TEXT,
-        PINK_HOVER,
-        padx=14,
-        pady=10,
-    )
-    buy_button.pack(fill="x", padx=18, pady=(0, 16))
-
     tkinter.Label(
         card,
-        text="Ключ активации",
+        text="РџР°СЂРѕР»СЊ РґРѕСЃС‚СѓРїР° Pro",
         bg=CARD,
         fg=MUTED,
         font=(FONT, 9),
@@ -1275,6 +1200,7 @@ def open_pro_window():
         font=(FONT, 11),
         relief="flat",
         bd=0,
+        show="вЂў",
     )
     key_entry.pack(fill="x", padx=18, ipady=8, pady=(4, 6))
 
@@ -1282,55 +1208,53 @@ def open_pro_window():
     hint.pack(anchor="w", padx=18)
 
     def activate():
-        key = key_entry.get().strip().upper()
-        hint.config(text="Проверяю ключ на сервере...", fg=YELLOW)
+        entered = key_entry.get().strip()
+        if not entered:
+            hint.config(text="Р’РІРµРґРёС‚Рµ РїР°СЂРѕР»СЊ РґРѕСЃС‚СѓРїР°.", fg="#fda4af")
+            return
+
+        hint.config(text="РџСЂРѕРІРµСЂСЏСЋ РїР°СЂРѕР»СЊ...", fg=YELLOW)
         try:
             activate_button.config(state="disabled")
         except Exception:
             pass
 
         def worker():
-            result = brain.verify_license(key)
+            ok = brain.set_pro(True, entered)
 
             def finish():
                 try:
                     activate_button.config(state="normal")
                 except Exception:
                     pass
-                if not result.get("ok"):
+                if not ok:
                     hint.config(
-                        text=result.get("error")
-                        or "Ключ не подошёл или срок подписки истёк.",
+                        text=brain.last_error or "РќРµРІРµСЂРЅС‹Р№ РїР°СЂРѕР»СЊ РґРѕСЃС‚СѓРїР°.",
                         fg="#fda4af",
                     )
                     return
-                expiry = result.get("expiry") or key_expiry(key)
-                if expiry is None:
+
+                # РЎРѕС…СЂР°РЅСЏРµРј РїР°СЂРѕР»СЊ РІ Р·Р°С€РёС„СЂРѕРІР°РЅРЅРѕРј РІРёРґРµ СЃ РїСЂРёРІСЏР·РєРѕР№ Рє HWID
+                hwid = get_hwid()
+                encrypted = encrypt_pro_password(entered, hwid)
+                if not save_license(encrypted):
+                    brain.set_pro(False)
                     hint.config(
-                        text="Не удалось определить срок ключа.",
+                        text="РќРµ СѓРґР°Р»РѕСЃСЊ СЃРѕС…СЂР°РЅРёС‚СЊ license.key.",
                         fg="#fda4af",
                     )
                     return
-                if not save_license(key):
-                    brain.set_pro(False, "")
-                    hint.config(
-                        text="Не удалось сохранить license.key.",
-                        fg="#fda4af",
-                    )
-                    return
+
                 global PRO_UNTIL
-                PRO_UNTIL = expiry
-                brain.set_pro(True, key)
+                PRO_UNTIL = "Р°РєС‚РёРІРµРЅ"
+                update_pro_button()
+                hint.config(
+                    text="Р“РѕС‚РѕРІРѕ! PRO РђРљРўРР’Р•Рќ.",
+                    fg=GREEN,
+                )
                 threading.Thread(
                     target=brain.warm_up, daemon=True
                 ).start()
-                update_pro_button()
-                note = " (офлайн)" if result.get("offline") else ""
-                hint.config(
-                    text="Готово! Pro до %s.%s"
-                    % (expiry.strftime("%d.%m.%Y"), note),
-                    fg=GREEN,
-                )
                 win.after(1200, win.destroy)
 
             try:
@@ -1342,7 +1266,7 @@ def open_pro_window():
 
     activate_button = make_button(
         card,
-        "Активировать",
+        "РђРєС‚РёРІРёСЂРѕРІР°С‚СЊ",
         activate,
         ACCENT,
         "white",
@@ -1357,7 +1281,7 @@ def open_pro_window():
 
 SUPPORT_ID_FILE = os.path.join(BASE_DIR, "support_id.txt")
 SUPPORT_TELEGRAM_HINT = (
-    "Нет связи с сервером. Напишите напрямую в Telegram: https://t.me"
+    "РќРµС‚ СЃРІСЏР·Рё СЃ СЃРµСЂРІРµСЂРѕРј. РќР°РїРёС€РёС‚Рµ РЅР°РїСЂСЏРјСѓСЋ РІ Telegram: https://t.me"
 )
 _support_window = None
 
@@ -1381,25 +1305,8 @@ def get_support_client_id():
 
 
 def _support_http(method, path, payload=None, timeout=8):
-    base = ""
-    try:
-        base = brain._ensure_server_url() or ""
-    except Exception:
-        base = ""
-    base = (base or "").strip().rstrip("/")
-    if not base:
-        raise RuntimeError("support server url is not available")
-    headers = {"User-Agent": "Katya/3.0"}
-    data = None
-    if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    request = urllib.request.Request(
-        base + path, data=data, headers=headers, method=method
-    )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        body = response.read().decode("utf-8", "replace")
-    return json.loads(body) if body.strip() else []
+    """Р—Р°РіР»СѓС€РєР° РѕР±СЂР°С‰РµРЅРёСЏ Рє СЃРµСЂРІРµСЂСѓ РїРѕРґРґРµСЂР¶РєРё вЂ” РІ СЌС‚РѕР№ РІРµСЂСЃРёРё СЃРµСЂРІРµСЂ РЅРµ РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ."""
+    raise RuntimeError("support server is not available")
 
 
 def _support_messages_from(data):
@@ -1421,13 +1328,11 @@ def open_support_window():
     except Exception:
         pass
 
-    cid = get_support_client_id()
-
     win = tkinter.Toplevel(window)
     _support_window = win
-    win.title("Поддержка")
+    win.title("РџРѕРґРґРµСЂР¶РєР°")
     win.configure(bg=BG)
-    win.geometry("400x480")
+    win.geometry("400x320")
     win.resizable(False, False)
     win.transient(window)
     try:
@@ -1445,210 +1350,58 @@ def open_support_window():
     header_card.pack(fill="x", padx=12, pady=(12, 8))
     tkinter.Label(
         header_card,
-        text="Поддержка",
+        text="РџРѕРґРґРµСЂР¶РєР°",
         bg=CARD,
         fg=CYAN,
         font=(FONT, 13, "bold"),
     ).pack(anchor="w", padx=12, pady=(10, 0))
     tkinter.Label(
         header_card,
-        text="Разработчик Кати отвечает здесь",
+        text="РќР°РїРёС€РёС‚Рµ СЂР°Р·СЂР°Р±РѕС‚С‡РёРєСѓ РљР°С‚Рё РІ Telegram",
         bg=CARD,
         fg=MUTED,
         font=(FONT, 9),
     ).pack(anchor="w", padx=12, pady=(0, 10))
 
-    chat_wrap = tkinter.Frame(
+    body = tkinter.Frame(
         win,
         bg=CARD,
         highlightbackground=BORDER,
         highlightthickness=1,
         bd=0,
     )
-    chat_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 8))
+    body.pack(fill="both", expand=True, padx=12, pady=(0, 8))
 
-    scroll = tkinter.Scrollbar(chat_wrap, bg=CARD, troughcolor=CARD, bd=0)
-    scroll.pack(side="right", fill="y")
-
-    chat = tkinter.Text(
-        chat_wrap,
+    tkinter.Label(
+        body,
+        text=(
+            "РџСЂСЏРјРѕР№ РєР°РЅР°Р» РїРѕРґРґРµСЂР¶РєРё: Telegram.\n\n"
+            "РќР°Р¶РјРёС‚Рµ РєРЅРѕРїРєСѓ РЅРёР¶Рµ вЂ” РѕС‚РєСЂРѕРµС‚СЃСЏ С‡Р°С‚ СЃ СЂР°Р·СЂР°Р±РѕС‚С‡РёРєРѕРј."
+        ),
         bg=CARD,
         fg=TEXT,
-        insertbackground=TEXT,
         font=(FONT, 10),
-        relief="flat",
-        bd=0,
-        wrap="word",
-        padx=10,
-        pady=8,
-        yscrollcommand=scroll.set,
-        state="disabled",
-        cursor="arrow",
-    )
-    chat.pack(side="left", fill="both", expand=True)
-    scroll.config(command=chat.yview)
+        justify="left",
+        anchor="w",
+    ).pack(fill="x", padx=14, pady=(14, 8))
 
-    chat.tag_config("me_name", foreground=CYAN, font=(FONT, 9, "bold"))
-    chat.tag_config("me_text", foreground=TEXT, font=(FONT, 10), spacing3=8)
-    chat.tag_config("dev_name", foreground=PINK, font=(FONT, 9, "bold"))
-    chat.tag_config("dev_text", foreground=TEXT, font=(FONT, 10), spacing3=8)
-    chat.tag_config("hint", foreground=YELLOW, font=(FONT, 9, "italic"))
+    def open_telegram():
+        webbrowser.open("https://t.me")
 
-    input_wrap = tkinter.Frame(win, bg=BG)
-    input_wrap.pack(fill="x", padx=12, pady=(0, 12))
-
-    entry = tkinter.Entry(
-        input_wrap,
-        bg=CARD_2,
-        fg=TEXT,
-        insertbackground=TEXT,
-        font=(FONT, 10),
-        relief="flat",
-        bd=0,
-    )
-    entry.pack(side="left", fill="x", expand=True, ipady=8, padx=(0, 8))
-
-    rendered = [0]
-    offline = [False]
-    stopped = threading.Event()
-    events = queue.Queue()
-
-    def append_hint(text):
-        try:
-            chat.config(state="normal")
-            chat.insert(tkinter.END, text + "\n\n", "hint")
-            chat.config(state="disabled")
-            chat.see(tkinter.END)
-        except Exception:
-            pass
-
-    def append_message(message):
-        sender = message.get("sender")
-        text = (message.get("text") or "").strip()
-        if not text:
-            return
-        stamp = (message.get("time") or "").strip()
-        if not stamp:
-            try:
-                stamp = time.strftime(
-                    "%H:%M",
-                    time.localtime(int(message.get("ts") or time.time())),
-                )
-            except Exception:
-                stamp = time.strftime("%H:%M")
-        chat.config(state="normal")
-        if sender == "admin":
-            chat.insert(
-                tkinter.END, "Разработчик Кати  %s\n" % stamp, "dev_name"
-            )
-            chat.insert(tkinter.END, text + "\n\n", "dev_text")
-        elif sender in ("user", "client"):
-            chat.insert(tkinter.END, "Вы  %s\n" % stamp, "me_name")
-            chat.insert(tkinter.END, text + "\n\n", "me_text")
-        else:
-            chat.insert(tkinter.END, text + "\n\n", "hint")
-        chat.config(state="disabled")
-        chat.see(tkinter.END)
-
-    def set_offline():
-        if offline[0]:
-            return
-        offline[0] = True
-        append_hint(SUPPORT_TELEGRAM_HINT)
-
-    def set_online():
-        if not offline[0]:
-            return
-        offline[0] = False
-        append_hint("Связь с сервером восстановлена.")
-
-    def apply_messages(messages):
-        if len(messages) < rendered[0]:
-            rendered[0] = 0
-            try:
-                chat.config(state="normal")
-                chat.delete("1.0", tkinter.END)
-                chat.config(state="disabled")
-            except Exception:
-                pass
-        if len(messages) > rendered[0]:
-            for message in messages[rendered[0]:]:
-                append_message(message)
-            rendered[0] = len(messages)
-
-    def handle_ok(messages):
-        set_online()
-        apply_messages(messages)
-
-    def fetch_path():
-        return "/support/messages?" + urllib.parse.urlencode(
-            {"client_id": cid}
-        )
-
-    def poll_loop():
-        while not stopped.is_set():
-            try:
-                data = _support_http("GET", fetch_path(), timeout=6)
-                messages = _support_messages_from(data)
-                events.put(("messages", messages))
-            except Exception:
-                events.put(("offline", None))
-            stopped.wait(3)
-
-    def send_message():
-        text = entry.get().strip()
-        if not text:
-            return
-        entry.delete(0, tkinter.END)
-
-        def worker():
-            try:
-                _support_http(
-                    "POST",
-                    "/support/send",
-                    {"client_id": cid, "text": text},
-                    timeout=10,
-                )
-                data = _support_http("GET", fetch_path(), timeout=6)
-                messages = _support_messages_from(data)
-                events.put(("messages", messages))
-            except Exception:
-                events.put(("offline", None))
-
-        threading.Thread(target=worker, daemon=True).start()
-
-    def pump_events():
-        if stopped.is_set():
-            return
-        try:
-            while True:
-                kind, payload = events.get_nowait()
-                if kind == "messages":
-                    handle_ok(payload)
-                elif kind == "offline":
-                    set_offline()
-        except queue.Empty:
-            pass
-        try:
-            win.after(250, pump_events)
-        except Exception:
-            pass
-
-    send_button = make_button(
-        input_wrap,
-        "Отправить",
-        send_message,
+    contact_button = make_button(
+        body,
+        "РћС‚РєСЂС‹С‚СЊ Telegram",
+        open_telegram,
         CYAN,
         DARK_TEXT,
         CYAN_HOVER,
         font=(FONT, 9, "bold"),
-        padx=12,
+        padx=14,
         pady=8,
     )
-    send_button.pack(side="right")
+    contact_button.pack(fill="x", padx=14, pady=(0, 14))
 
     def close_window():
-        stopped.set()
         try:
             win.grab_release()
         except Exception:
@@ -1661,14 +1414,6 @@ def open_support_window():
         _support_window = None
 
     win.protocol("WM_DELETE_WINDOW", close_window)
-    entry.bind("<Return>", lambda _e: send_message())
-    entry.focus_set()
-
-    append_hint(
-        "Здравствуйте! Напишите вопрос - разработчик Кати ответит здесь."
-    )
-    pump_events()
-    threading.Thread(target=poll_loop, daemon=True).start()
 
 
 def set_status(text, color):
@@ -1689,14 +1434,14 @@ chat_title = tkinter.Frame(chat_card, bg=CARD)
 chat_title.pack(fill="x", padx=14, pady=(10, 6))
 tkinter.Label(
     chat_title,
-    text="Диалог",
+    text="Р”РёР°Р»РѕРі",
     bg=CARD,
     fg=TEXT,
     font=(FONT, 10, "bold"),
 ).pack(side="left")
 tkinter.Label(
     chat_title,
-    text="видит экран и запускает программы",
+    text="РІРёРґРёС‚ СЌРєСЂР°РЅ Рё Р·Р°РїСѓСЃРєР°РµС‚ РїСЂРѕРіСЂР°РјРјС‹",
     bg=CARD,
     fg=MUTED,
     font=(FONT, 8),
@@ -1816,8 +1561,8 @@ def safe_take_screenshot(shot_path):
 def _add_message_ui(sender, text):
     stamp = time.strftime("%H:%M")
     tags = {
-        "Ты": ("you_meta", "you"),
-        "Катя": ("katya_meta", "katya"),
+        "РўС‹": ("you_meta", "you"),
+        "РљР°С‚СЏ": ("katya_meta", "katya"),
     }
     meta_tag, body_tag = tags.get(sender, ("system_meta", "system"))
     chat_box.config(state="normal")
@@ -1844,25 +1589,25 @@ def say_text(text, wait=False):
 
 def update_music_ui():
     if music.opened:
-        music_label.config(text=music.current_name() or "Трек")
+        music_label.config(text=music.current_name() or "РўСЂРµРє")
         if music.paused:
-            music_status.config(text="пауза", fg=YELLOW)
-            music_toggle_button.config(text="Играть")
+            music_status.config(text="РїР°СѓР·Р°", fg=YELLOW)
+            music_toggle_button.config(text="РРіСЂР°С‚СЊ")
         else:
-            music_status.config(text="играет", fg=GREEN)
-            music_toggle_button.config(text="Пауза")
+            music_status.config(text="РёРіСЂР°РµС‚", fg=GREEN)
+            music_toggle_button.config(text="РџР°СѓР·Р°")
     else:
-        music_toggle_button.config(text="Играть")
+        music_toggle_button.config(text="РРіСЂР°С‚СЊ")
         if music.tracks:
-            music_status.config(text="локально", fg=MUTED)
+            music_status.config(text="Р»РѕРєР°Р»СЊРЅРѕ", fg=MUTED)
             if 0 <= music.index < len(music.tracks):
                 music_label.config(text=music.current_name())
             else:
-                music_label.config(text="Готово к запуску")
+                music_label.config(text="Р“РѕС‚РѕРІРѕ Рє Р·Р°РїСѓСЃРєСѓ")
         else:
-            music_status.config(text="локально", fg=MUTED)
+            music_status.config(text="Р»РѕРєР°Р»СЊРЅРѕ", fg=MUTED)
             music_label.config(
-                text="Добавь MP3 или WAV в папку music рядом с программой"
+                text="Р”РѕР±Р°РІСЊ MP3 РёР»Рё WAV РІ РїР°РїРєСѓ music СЂСЏРґРѕРј СЃ РїСЂРѕРіСЂР°РјРјРѕР№"
             )
 
 
@@ -1882,14 +1627,14 @@ def start_local_music():
         if music.paused:
             music.toggle_pause()
             ui_queue.put(("music_ui",))
-            return "Продолжаю: %s." % music.current_name()
+            return "РџСЂРѕРґРѕР»Р¶Р°СЋ: %s." % music.current_name()
         ui_queue.put(("music_ui",))
-        return "Уже играет: %s." % music.current_name()
+        return "РЈР¶Рµ РёРіСЂР°РµС‚: %s." % music.current_name()
     path = music.play()
     ui_queue.put(("music_ui",))
     if path is None:
-        return "Не получилось открыть трек. Лучше всего работают MP3 и WAV."
-    return "Включаю: %s." % music.current_name()
+        return "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ С‚СЂРµРє. Р›СѓС‡С€Рµ РІСЃРµРіРѕ СЂР°Р±РѕС‚Р°СЋС‚ MP3 Рё WAV."
+    return "Р’РєР»СЋС‡Р°СЋ: %s." % music.current_name()
 
 
 def start_music(query=None):
@@ -1897,9 +1642,9 @@ def start_music(query=None):
         if music.paused:
             music.toggle_pause()
             ui_queue.put(("music_ui",))
-            return "Продолжаю: %s." % music.current_name()
+            return "РџСЂРѕРґРѕР»Р¶Р°СЋ: %s." % music.current_name()
         ui_queue.put(("music_ui",))
-        return "Уже играет: %s." % music.current_name()
+        return "РЈР¶Рµ РёРіСЂР°РµС‚: %s." % music.current_name()
     return start_local_music()
 
 
@@ -1912,8 +1657,8 @@ def next_track():
     path = music.next()
     ui_queue.put(("music_ui",))
     if path is None:
-        return "Не получилось включить следующий трек."
-    return "Включаю: %s." % music.current_name()
+        return "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РІРєР»СЋС‡РёС‚СЊ СЃР»РµРґСѓСЋС‰РёР№ С‚СЂРµРє."
+    return "Р’РєР»СЋС‡Р°СЋ: %s." % music.current_name()
 
 
 def prev_track():
@@ -1925,16 +1670,16 @@ def prev_track():
     path = music.prev()
     ui_queue.put(("music_ui",))
     if path is None:
-        return "Не получилось включить предыдущий трек."
-    return "Включаю: %s." % music.current_name()
+        return "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РІРєР»СЋС‡РёС‚СЊ РїСЂРµРґС‹РґСѓС‰РёР№ С‚СЂРµРє."
+    return "Р’РєР»СЋС‡Р°СЋ: %s." % music.current_name()
 
 
 def music_play_pause():
     def worker():
         if not music.opened:
-            add_message("Система", "Ищу музыку на компьютере...")
+            add_message("РЎРёСЃС‚РµРјР°", "РС‰Сѓ РјСѓР·С‹РєСѓ РЅР° РєРѕРјРїСЊСЋС‚РµСЂРµ...")
         answer = start_music()
-        add_message("Катя", answer)
+        add_message("РљР°С‚СЏ", answer)
         if not music.opened:
             say_text(answer)
 
@@ -1944,7 +1689,7 @@ def music_play_pause():
 def music_next_track():
     def worker():
         answer = next_track()
-        add_message("Катя", answer)
+        add_message("РљР°С‚СЏ", answer)
         if not music.opened:
             say_text(answer)
 
@@ -1954,7 +1699,7 @@ def music_next_track():
 def music_prev_track():
     def worker():
         answer = prev_track()
-        add_message("Катя", answer)
+        add_message("РљР°С‚СЏ", answer)
         if not music.opened:
             say_text(answer)
 
@@ -1963,176 +1708,176 @@ def music_prev_track():
 
 def music_stop():
     stop_playback()
-    add_message("Система", "Музыка остановлена.")
+    add_message("РЎРёСЃС‚РµРјР°", "РњСѓР·С‹РєР° РѕСЃС‚Р°РЅРѕРІР»РµРЅР°.")
 
 
 def handle_music_command(user_text):
-    low = user_text.lower().replace("ё", "е").strip()
+    low = user_text.lower().replace("С‘", "Рµ").strip()
     has_music_word = any(
-        word in low for word in ("музык", "песн", "трек", "композиц")
+        word in low for word in ("РјСѓР·С‹Рє", "РїРµСЃРЅ", "С‚СЂРµРє", "РєРѕРјРїРѕР·РёС†")
     )
     standalone = (
-        "играй", "плей", "вруби", "пауза", "стоп", "дальше",
-        "следующая", "следующий", "предыдущая", "предыдущий",
-        "назад", "продолжи", "продолжай",
+        "РёРіСЂР°Р№", "РїР»РµР№", "РІСЂСѓР±Рё", "РїР°СѓР·Р°", "СЃС‚РѕРї", "РґР°Р»СЊС€Рµ",
+        "СЃР»РµРґСѓСЋС‰Р°СЏ", "СЃР»РµРґСѓСЋС‰РёР№", "РїСЂРµРґС‹РґСѓС‰Р°СЏ", "РїСЂРµРґС‹РґСѓС‰РёР№",
+        "РЅР°Р·Р°Рґ", "РїСЂРѕРґРѕР»Р¶Рё", "РїСЂРѕРґРѕР»Р¶Р°Р№",
     )
     if not has_music_word and low not in standalone:
         return None
 
     if any(
         word in low
-        for word in ("выключ", "стоп", "останов", "хватит", "тише")
+        for word in ("РІС‹РєР»СЋС‡", "СЃС‚РѕРї", "РѕСЃС‚Р°РЅРѕРІ", "С…РІР°С‚РёС‚", "С‚РёС€Рµ")
     ):
         if music.opened:
             stop_playback()
-            return "Музыку выключила."
-        return "Музыка и так не играет."
+            return "РњСѓР·С‹РєСѓ РІС‹РєР»СЋС‡РёР»Р°."
+        return "РњСѓР·С‹РєР° Рё С‚Р°Рє РЅРµ РёРіСЂР°РµС‚."
 
-    if "пауз" in low:
+    if "РїР°СѓР·" in low:
         if music.opened:
             music.toggle_pause()
             ui_queue.put(("music_ui",))
             if music.paused:
-                return "Поставила на паузу."
-            return "Продолжаю: %s." % music.current_name()
-        return "Сейчас ничего не играет."
+                return "РџРѕСЃС‚Р°РІРёР»Р° РЅР° РїР°СѓР·Сѓ."
+            return "РџСЂРѕРґРѕР»Р¶Р°СЋ: %s." % music.current_name()
+        return "РЎРµР№С‡Р°СЃ РЅРёС‡РµРіРѕ РЅРµ РёРіСЂР°РµС‚."
 
-    if any(word in low for word in ("следующ", "дальше", "переключ")):
+    if any(word in low for word in ("СЃР»РµРґСѓСЋС‰", "РґР°Р»СЊС€Рµ", "РїРµСЂРµРєР»СЋС‡")):
         return next_track()
 
-    if any(word in low for word in ("предыдущ", "назад")):
+    if any(word in low for word in ("РїСЂРµРґС‹РґСѓС‰", "РЅР°Р·Р°Рґ")):
         return prev_track()
 
     if any(
         word in low
         for word in (
-            "включ", "играй", "вруби", "плей", "поставь",
-            "запусти", "хочу", "продолж",
+            "РІРєР»СЋС‡", "РёРіСЂР°Р№", "РІСЂСѓР±Рё", "РїР»РµР№", "РїРѕСЃС‚Р°РІСЊ",
+            "Р·Р°РїСѓСЃС‚Рё", "С…РѕС‡Сѓ", "РїСЂРѕРґРѕР»Р¶",
         )
     ):
         return start_music()
 
     return (
-        "Могу включить музыку из папки music рядом с программой. "
-        "Скажи: \"включи музыку\"."
+        "РњРѕРіСѓ РІРєР»СЋС‡РёС‚СЊ РјСѓР·С‹РєСѓ РёР· РїР°РїРєРё music СЂСЏРґРѕРј СЃ РїСЂРѕРіСЂР°РјРјРѕР№. "
+        "РЎРєР°Р¶Рё: \"РІРєР»СЋС‡Рё РјСѓР·С‹РєСѓ\"."
     )
 
 
 def _normalize_text(text):
     return re.sub(
-        r"\s+", " ", (text or "").strip().lower().replace("ё", "е")
+        r"\s+", " ", (text or "").strip().lower().replace("С‘", "Рµ")
     )
 
 
 _OPEN_VERBS = (
-    "открой", "открыть", "открывай", "запусти", "запустить", "запускай",
-    "включи", "включить", "стартуй", "загрузи", "вруби",
+    "РѕС‚РєСЂРѕР№", "РѕС‚РєСЂС‹С‚СЊ", "РѕС‚РєСЂС‹РІР°Р№", "Р·Р°РїСѓСЃС‚Рё", "Р·Р°РїСѓСЃС‚РёС‚СЊ", "Р·Р°РїСѓСЃРєР°Р№",
+    "РІРєР»СЋС‡Рё", "РІРєР»СЋС‡РёС‚СЊ", "СЃС‚Р°СЂС‚СѓР№", "Р·Р°РіСЂСѓР·Рё", "РІСЂСѓР±Рё",
 )
 
 _APP_ALIASES = {
-    "хром": "google chrome",
-    "хром браузер": "google chrome",
-    "гугл хром": "google chrome",
+    "С…СЂРѕРј": "google chrome",
+    "С…СЂРѕРј Р±СЂР°СѓР·РµСЂ": "google chrome",
+    "РіСѓРіР» С…СЂРѕРј": "google chrome",
     "chrome": "google chrome",
-    "гугл": "google chrome",
-    "роблокс": "roblox",
-    "роблокс плеер": "roblox player",
-    "роблокс студио": "roblox studio",
-    "стим": "steam",
+    "РіСѓРіР»": "google chrome",
+    "СЂРѕР±Р»РѕРєСЃ": "roblox",
+    "СЂРѕР±Р»РѕРєСЃ РїР»РµРµСЂ": "roblox player",
+    "СЂРѕР±Р»РѕРєСЃ СЃС‚СѓРґРёРѕ": "roblox studio",
+    "СЃС‚РёРј": "steam",
     "steam": "steam",
-    "опера": "браузер opera gx",
-    "опера гх": "браузер opera gx",
-    "opera": "браузер opera gx",
-    "яндекс браузер": "яндекс браузер с алисой ai",
-    "яндекс": "яндекс браузер с алисой ai",
-    "эдж": "microsoft edge",
+    "РѕРїРµСЂР°": "Р±СЂР°СѓР·РµСЂ opera gx",
+    "РѕРїРµСЂР° РіС…": "Р±СЂР°СѓР·РµСЂ opera gx",
+    "opera": "Р±СЂР°СѓР·РµСЂ opera gx",
+    "СЏРЅРґРµРєСЃ Р±СЂР°СѓР·РµСЂ": "СЏРЅРґРµРєСЃ Р±СЂР°СѓР·РµСЂ СЃ Р°Р»РёСЃРѕР№ ai",
+    "СЏРЅРґРµРєСЃ": "СЏРЅРґРµРєСЃ Р±СЂР°СѓР·РµСЂ СЃ Р°Р»РёСЃРѕР№ ai",
+    "СЌРґР¶": "microsoft edge",
     "edge": "microsoft edge",
-    "ворд": "word",
+    "РІРѕСЂРґ": "word",
     "word": "word",
-    "эксель": "excel",
+    "СЌРєСЃРµР»СЊ": "excel",
     "excel": "excel",
-    "паверпоинт": "powerpoint",
+    "РїР°РІРµСЂРїРѕРёРЅС‚": "powerpoint",
     "powerpoint": "powerpoint",
-    "пауэрпоинт": "powerpoint",
-    "пайчарм": "pycharm 2026.2",
-    "пипчарм": "pycharm 2026.2",
+    "РїР°СѓСЌСЂРїРѕРёРЅС‚": "powerpoint",
+    "РїР°Р№С‡Р°СЂРј": "pycharm 2026.2",
+    "РїРёРїС‡Р°СЂРј": "pycharm 2026.2",
     "pycharm": "pycharm 2026.2",
-    "визуал студио": "visual studio 2022",
+    "РІРёР·СѓР°Р» СЃС‚СѓРґРёРѕ": "visual studio 2022",
     "visual studio": "visual studio 2022",
-    "обс": "obs",
+    "РѕР±СЃ": "obs",
     "obs": "obs",
-    "телеграм": "telegram",
+    "С‚РµР»РµРіСЂР°Рј": "telegram",
     "telegram": "telegram",
-    "дискорд": "discord",
+    "РґРёСЃРєРѕСЂРґ": "discord",
     "discord": "discord",
 }
 
 _SYSTEM_APPS = {
-    "блокнот": "notepad.exe",
+    "Р±Р»РѕРєРЅРѕС‚": "notepad.exe",
     "notepad": "notepad.exe",
-    "калькулятор": "calc.exe",
+    "РєР°Р»СЊРєСѓР»СЏС‚РѕСЂ": "calc.exe",
     "calculator": "calc.exe",
-    "пейнт": "mspaint.exe",
+    "РїРµР№РЅС‚": "mspaint.exe",
     "paint": "mspaint.exe",
-    "ножницы": "snippingtool.exe",
+    "РЅРѕР¶РЅРёС†С‹": "snippingtool.exe",
     "snipping tool": "snippingtool.exe",
-    "проводник": "explorer.exe",
+    "РїСЂРѕРІРѕРґРЅРёРє": "explorer.exe",
     "explorer": "explorer.exe",
     "wordpad": "write.exe",
-    "вордпад": "write.exe",
-    "терминал": "wt.exe",
+    "РІРѕСЂРґРїР°Рґ": "write.exe",
+    "С‚РµСЂРјРёРЅР°Р»": "wt.exe",
     "terminal": "wt.exe",
-    "диспетчер задач": "taskmgr.exe",
+    "РґРёСЃРїРµС‚С‡РµСЂ Р·Р°РґР°С‡": "taskmgr.exe",
     "task manager": "taskmgr.exe",
-    "настройки": "ms-settings:",
-    "параметры": "ms-settings:",
+    "РЅР°СЃС‚СЂРѕР№РєРё": "ms-settings:",
+    "РїР°СЂР°РјРµС‚СЂС‹": "ms-settings:",
     "settings": "ms-settings:",
-    "панель управления": "control.exe",
+    "РїР°РЅРµР»СЊ СѓРїСЂР°РІР»РµРЅРёСЏ": "control.exe",
     "control panel": "control.exe",
-    "командная строка": "cmd.exe",
+    "РєРѕРјР°РЅРґРЅР°СЏ СЃС‚СЂРѕРєР°": "cmd.exe",
     "cmd": "cmd.exe",
     "powershell": "powershell.exe",
 }
 
 _SITE_ALIASES = {
-    "ютуб": "https://www.youtube.com",
+    "СЋС‚СѓР±": "https://www.youtube.com",
     "youtube": "https://www.youtube.com",
-    "вк": "https://vk.com",
+    "РІРє": "https://vk.com",
     "vk": "https://vk.com",
-    "вконтакте": "https://vk.com",
-    "телеграм веб": "https://web.telegram.org",
+    "РІРєРѕРЅС‚Р°РєС‚Рµ": "https://vk.com",
+    "С‚РµР»РµРіСЂР°Рј РІРµР±": "https://web.telegram.org",
     "telegram web": "https://web.telegram.org",
-    "яндекс поиск": "https://ya.ru",
-    "яндекс.поиск": "https://ya.ru",
-    "гугл поиск": "https://www.google.com",
+    "СЏРЅРґРµРєСЃ РїРѕРёСЃРє": "https://ya.ru",
+    "СЏРЅРґРµРєСЃ.РїРѕРёСЃРє": "https://ya.ru",
+    "РіСѓРіР» РїРѕРёСЃРє": "https://www.google.com",
     "google": "https://www.google.com",
     "github": "https://github.com",
-    "гитхаб": "https://github.com",
-    "госуслуги": "https://www.gosuslugi.ru",
-    "почта": "https://mail.google.com",
-    "почту": "https://mail.google.com",
-    "браузер": "https://www.google.com",
-    "интернет": "https://www.google.com",
+    "РіРёС‚С…Р°Р±": "https://github.com",
+    "РіРѕСЃСѓСЃР»СѓРіРё": "https://www.gosuslugi.ru",
+    "РїРѕС‡С‚Р°": "https://mail.google.com",
+    "РїРѕС‡С‚Сѓ": "https://mail.google.com",
+    "Р±СЂР°СѓР·РµСЂ": "https://www.google.com",
+    "РёРЅС‚РµСЂРЅРµС‚": "https://www.google.com",
 }
 
 
 def _strip_open_prefix(text):
     low = _normalize_text(text)
     low = re.sub(
-        r"^(пожалуйста|плиз|пж|катя|катюша|катенька|катерина)\s+",
+        r"^(РїРѕР¶Р°Р»СѓР№СЃС‚Р°|РїР»РёР·|РїР¶|РєР°С‚СЏ|РєР°С‚СЋС€Р°|РєР°С‚РµРЅСЊРєР°|РєР°С‚РµСЂРёРЅР°)\s+",
         "",
         low,
     )
     low = re.sub(
-        r"^(открой|открыть|открывай|запусти|запустить|запускай|"
-        r"включи|включить|стартуй|загрузи|вруби)\s+",
+        r"^(РѕС‚РєСЂРѕР№|РѕС‚РєСЂС‹С‚СЊ|РѕС‚РєСЂС‹РІР°Р№|Р·Р°РїСѓСЃС‚Рё|Р·Р°РїСѓСЃС‚РёС‚СЊ|Р·Р°РїСѓСЃРєР°Р№|"
+        r"РІРєР»СЋС‡Рё|РІРєР»СЋС‡РёС‚СЊ|СЃС‚Р°СЂС‚СѓР№|Р·Р°РіСЂСѓР·Рё|РІСЂСѓР±Рё)\s+",
         "",
         low,
     )
-    low = re.sub(r"^(пожалуйста|плиз|пж)\s+", "", low)
-    low = re.sub(r"^(игру|программу|приложение|сайт)\s+", "", low)
-    low = re.sub(r"\s+(пожалуйста|плиз|пж|катя)$", "", low)
-    return low.strip(" .,!?:;-—")
+    low = re.sub(r"^(РїРѕР¶Р°Р»СѓР№СЃС‚Р°|РїР»РёР·|РїР¶)\s+", "", low)
+    low = re.sub(r"^(РёРіСЂСѓ|РїСЂРѕРіСЂР°РјРјСѓ|РїСЂРёР»РѕР¶РµРЅРёРµ|СЃР°Р№С‚)\s+", "", low)
+    low = re.sub(r"\s+(РїРѕР¶Р°Р»СѓР№СЃС‚Р°|РїР»РёР·|РїР¶|РєР°С‚СЏ)$", "", low)
+    return low.strip(" .,!?:;-вЂ”")
 
 
 def _find_app(query):
@@ -2158,7 +1903,7 @@ def _find_app(query):
         matches.sort()
         return matches[0][1]
     tokens = [
-        t for t in re.split(r"[^0-9a-zа-я]+", q) if len(t) >= 3
+        t for t in re.split(r"[^0-9a-zР°-СЏ]+", q) if len(t) >= 3
     ]
     if not tokens:
         return None
@@ -2178,7 +1923,7 @@ def _find_app(query):
 def _candidate_apps(user_text, limit=20):
     low = _normalize_text(user_text)
     tokens = [
-        t for t in re.split(r"[^0-9a-zа-я]+", low) if len(t) >= 3
+        t for t in re.split(r"[^0-9a-zР°-СЏ]+", low) if len(t) >= 3
     ]
     scored = []
     for key in launcher.found_apps:
@@ -2196,58 +1941,58 @@ def handle_direct_command(user_text):
         return None
 
     if re.search(
-        r"\b(котор(ый|ое) час|сколько времени|текущее время|время сейчас)\b",
+        r"\b(РєРѕС‚РѕСЂ(С‹Р№|РѕРµ) С‡Р°СЃ|СЃРєРѕР»СЊРєРѕ РІСЂРµРјРµРЅРё|С‚РµРєСѓС‰РµРµ РІСЂРµРјСЏ|РІСЂРµРјСЏ СЃРµР№С‡Р°СЃ)\b",
         low,
     ):
-        return "Сейчас %s." % time.strftime("%H:%M")
+        return "РЎРµР№С‡Р°СЃ %s." % time.strftime("%H:%M")
 
     if re.search(
-        r"\b(какая версия|версия кати|что нового|версия программы)\b",
+        r"\b(РєР°РєР°СЏ РІРµСЂСЃРёСЏ|РІРµСЂСЃРёСЏ РєР°С‚Рё|С‡С‚Рѕ РЅРѕРІРѕРіРѕ|РІРµСЂСЃРёСЏ РїСЂРѕРіСЂР°РјРјС‹)\b",
         low,
     ):
         return (
-            "Катя 3.0: нейроголос, офлайн-слух, буфер обмена, "
-            "таймеры и проверка нагрузки ПК."
+            "РљР°С‚СЏ 3.0: РїСЂСЏРјРѕР№ GigaChat API, РЅРµР№СЂРѕРіРѕР»РѕСЃ, РѕС„Р»Р°Р№РЅ-СЃР»СѓС…, "
+            "Р±СѓС„РµСЂ РѕР±РјРµРЅР°, С‚Р°Р№РјРµСЂС‹ Рё РїСЂРѕРІРµСЂРєР° РЅР°РіСЂСѓР·РєРё РџРљ."
         )
 
     if re.search(
-        r"\b(какое сегодня число|какая сегодня дата|какой сегодня день|"
-        r"сегодняшняя дата)\b",
+        r"\b(РєР°РєРѕРµ СЃРµРіРѕРґРЅСЏ С‡РёСЃР»Рѕ|РєР°РєР°СЏ СЃРµРіРѕРґРЅСЏ РґР°С‚Р°|РєР°РєРѕР№ СЃРµРіРѕРґРЅСЏ РґРµРЅСЊ|"
+        r"СЃРµРіРѕРґРЅСЏС€РЅСЏСЏ РґР°С‚Р°)\b",
         low,
     ):
         months = (
-            "января", "февраля", "марта", "апреля", "мая", "июня",
-            "июля", "августа", "сентября", "октября", "ноября", "декабря",
+            "СЏРЅРІР°СЂСЏ", "С„РµРІСЂР°Р»СЏ", "РјР°СЂС‚Р°", "Р°РїСЂРµР»СЏ", "РјР°СЏ", "РёСЋРЅСЏ",
+            "РёСЋР»СЏ", "Р°РІРіСѓСЃС‚Р°", "СЃРµРЅС‚СЏР±СЂСЏ", "РѕРєС‚СЏР±СЂСЏ", "РЅРѕСЏР±СЂСЏ", "РґРµРєР°Р±СЂСЏ",
         )
         now = datetime.datetime.now()
-        return "Сегодня %d %s %d года." % (
+        return "РЎРµРіРѕРґРЅСЏ %d %s %d РіРѕРґР°." % (
             now.day, months[now.month - 1], now.year,
         )
 
     if re.match(
-        r"^(найди|поищи|загугли|погугли|search)\s+"
-        r"в\s+(?:интернете|сети)\s*$",
+        r"^(РЅР°Р№РґРё|РїРѕРёС‰Рё|Р·Р°РіСѓРіР»Рё|РїРѕРіСѓРіР»Рё|search)\s+"
+        r"РІ\s+(?:РёРЅС‚РµСЂРЅРµС‚Рµ|СЃРµС‚Рё)\s*$",
         low,
     ):
-        return "Что именно найти в интернете?"
+        return "Р§С‚Рѕ РёРјРµРЅРЅРѕ РЅР°Р№С‚Рё РІ РёРЅС‚РµСЂРЅРµС‚Рµ?"
 
     search_match = re.match(
-        r"^(найди|поищи|загугли|погугли|search)"
-        r"(?:\s+в\s+(?:интернете|сети))?\s+(.+)$",
+        r"^(РЅР°Р№РґРё|РїРѕРёС‰Рё|Р·Р°РіСѓРіР»Рё|РїРѕРіСѓРіР»Рё|search)"
+        r"(?:\s+РІ\s+(?:РёРЅС‚РµСЂРЅРµС‚Рµ|СЃРµС‚Рё))?\s+(.+)$",
         low,
     )
     if search_match:
-        query = search_match.group(2).strip(" .,!?:;-—")
+        query = search_match.group(2).strip(" .,!?:;-вЂ”")
         if query:
             webbrowser.open(
                 "https://www.google.com/search?q="
                 + urllib.parse.quote(query)
             )
-            return "Ищу в интернете: %s." % query
+            return "РС‰Сѓ РІ РёРЅС‚РµСЂРЅРµС‚Рµ: %s." % query
 
     open_match = re.match(
-        r"^(открой|открыть|открывай|запусти|запустить|запускай|"
-        r"включи|включить|стартуй|загрузи|вруби)\s+(.+)$",
+        r"^(РѕС‚РєСЂРѕР№|РѕС‚РєСЂС‹С‚СЊ|РѕС‚РєСЂС‹РІР°Р№|Р·Р°РїСѓСЃС‚Рё|Р·Р°РїСѓСЃС‚РёС‚СЊ|Р·Р°РїСѓСЃРєР°Р№|"
+        r"РІРєР»СЋС‡Рё|РІРєР»СЋС‡РёС‚СЊ|СЃС‚Р°СЂС‚СѓР№|Р·Р°РіСЂСѓР·Рё|РІСЂСѓР±Рё)\s+(.+)$",
         low,
     )
     if open_match:
@@ -2258,100 +2003,174 @@ def handle_direct_command(user_text):
         site = _SITE_ALIASES.get(target)
         if site:
             webbrowser.open(site)
-            return "Открываю %s." % target
+            return "РћС‚РєСЂС‹РІР°СЋ %s." % target
 
         if target.startswith(("http://", "https://")):
             webbrowser.open(target)
-            return "Открываю сайт."
+            return "РћС‚РєСЂС‹РІР°СЋ СЃР°Р№С‚."
         if re.match(r"^[a-z0-9-]+\.[a-z]{2,}(/.*)?$", target):
             webbrowser.open("https://" + target)
-            return "Открываю сайт %s." % target
+            return "РћС‚РєСЂС‹РІР°СЋ СЃР°Р№С‚ %s." % target
 
         system_app = _SYSTEM_APPS.get(target)
         if system_app:
             try:
                 os.startfile(system_app)
-                return "Открываю %s." % target
+                return "РћС‚РєСЂС‹РІР°СЋ %s." % target
             except Exception:
-                return "Не получилось открыть %s." % target
+                return "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ %s." % target
 
         app = _find_app(target)
         if app:
             try:
                 launcher.run_by_name(app)
-                return "Открываю %s." % app
+                return "РћС‚РєСЂС‹РІР°СЋ %s." % app
             except Exception:
-                return "Не получилось открыть %s." % app
+                return "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ %s." % app
 
         return (
-            "Не нашла программу «%s». Попробуй сказать по-другому." % target
+            "РќРµ РЅР°С€Р»Р° РїСЂРѕРіСЂР°РјРјСѓ В«%sВ». РџРѕРїСЂРѕР±СѓР№ СЃРєР°Р·Р°С‚СЊ РїРѕ-РґСЂСѓРіРѕРјСѓ." % target
         )
 
-    # Точное имя программы/сайта без слова «открой».
+    # РўРѕС‡РЅРѕРµ РёРјСЏ РїСЂРѕРіСЂР°РјРјС‹/СЃР°Р№С‚Р° Р±РµР· СЃР»РѕРІР° В«РѕС‚РєСЂРѕР№В».
     if low in _SYSTEM_APPS:
         try:
             os.startfile(_SYSTEM_APPS[low])
-            return "Открываю %s." % low
+            return "РћС‚РєСЂС‹РІР°СЋ %s." % low
         except Exception:
-            return "Не получилось открыть %s." % low
+            return "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РѕС‚РєСЂС‹С‚СЊ %s." % low
     if low in _SITE_ALIASES:
         webbrowser.open(_SITE_ALIASES[low])
-        return "Открываю %s." % low
+        return "РћС‚РєСЂС‹РІР°СЋ %s." % low
 
     return None
+
+
+# ---------- РЁС‚СѓСЂРјР°РЅ ----------
+def _navigator_loop():
+    """РџРµСЂРёРѕРґРёС‡РµСЃРєРё СЃРЅРёРјР°РµС‚ СЌРєСЂР°РЅ Рё РїРѕРґСЃРєР°Р·С‹РІР°РµС‚ С‡РµСЂРµР· brain.check_fight."""
+    global _last_navigator_tip, _last_navigator_at
+    shot_path = os.path.join(tempfile.gettempdir(), "katya_navigator.jpg")
+    while not navigator_stop.is_set():
+        if not navigator_enabled:
+            navigator_stop.wait(1.0)
+            continue
+        try:
+            safe_take_screenshot(shot_path)
+            tip = (brain.check_fight(shot_path) or "").strip()
+            now = time.time()
+            if (
+                tip
+                and tip != "РЎРџР РћРЎР_РР“Р РЈ"
+                and tip != _last_navigator_tip
+                and now - _last_navigator_at >= 3.0
+            ):
+                add_message("РљР°С‚СЏ", tip)
+                say_text(tip)
+                _last_navigator_tip = tip
+                _last_navigator_at = now
+        except Exception as error:
+            add_message("РЎРёСЃС‚РµРјР°", "РЁС‚СѓСЂРјР°РЅ: %s" % error)
+        finally:
+            try:
+                if os.path.exists(shot_path):
+                    os.remove(shot_path)
+            except Exception:
+                pass
+        navigator_stop.wait(4.0)
+
+
+def toggle_navigator(force=None):
+    """Р’РєР»СЋС‡Р°РµС‚/РІС‹РєР»СЋС‡Р°РµС‚ С€С‚СѓСЂРјР°РЅ. Р’РѕР·РІСЂР°С‰Р°РµС‚ РЅРѕРІРѕРµ СЃРѕСЃС‚РѕСЏРЅРёРµ (bool)."""
+    global navigator_enabled, navigator_thread
+
+    if force is not None:
+        new_state = bool(force)
+    else:
+        new_state = not navigator_enabled
+
+    if new_state == navigator_enabled:
+        return navigator_enabled
+
+    navigator_enabled = new_state
+
+    if navigator_enabled:
+        if navigator_thread is None or not navigator_thread.is_alive():
+            navigator_stop.clear()
+            navigator_thread = threading.Thread(
+                target=_navigator_loop, daemon=True
+            )
+            navigator_thread.start()
+    else:
+        navigator_stop.set()
+
+    return navigator_enabled
 
 
 def handle_navigator_command(user_text):
     low = _normalize_text(user_text)
-    if "штурман" not in low:
+    if "С€С‚СѓСЂРјР°РЅ" not in low:
         return None
-    if any(w in low for w in ("включ", "запуст", "вруби", "активир")):
-        toggle_navigator(force=True)
-        return "__handled__"
-    if any(w in low for w in ("выключ", "останов", "отключ", "выруби", "хватит")):
-        toggle_navigator(force=False)
-        return "__handled__"
-    return None
+
+    stop_words = ("РІС‹РєР»СЋС‡", "РѕСЃС‚Р°РЅРѕРІ", "РѕС‚РєР»СЋС‡", "РІС‹СЂСѓР±Рё", "С…РІР°С‚РёС‚", "СЃС‚РѕРї")
+    start_words = ("РІРєР»СЋС‡", "Р·Р°РїСѓСЃС‚", "РІСЂСѓР±Рё", "Р°РєС‚РёРІРёСЂ", "СЃС‚Р°СЂС‚")
+
+    if any(w in low for w in stop_words):
+        if toggle_navigator(force=False):
+            return "РЁС‚СѓСЂРјР°РЅ РІС‹РєР»СЋС‡РµРЅ."
+        return "РЁС‚СѓСЂРјР°РЅ Рё С‚Р°Рє РІС‹РєР»СЋС‡РµРЅ."
+
+    if any(w in low for w in start_words):
+        if toggle_navigator(force=True):
+            return "РЁС‚СѓСЂРјР°РЅ РІРєР»СЋС‡С‘РЅ. РЎРјРѕС‚СЂСЋ РЅР° СЌРєСЂР°РЅ Рё РїРѕРґСЃРєР°Р·С‹РІР°СЋ."
+        return "РЁС‚СѓСЂРјР°РЅ СѓР¶Рµ СЂР°Р±РѕС‚Р°РµС‚."
+
+    # РџСЂРѕСЃС‚Рѕ В«С€С‚СѓСЂРјР°РЅВ» Р±РµР· РіР»Р°РіРѕР»Р° вЂ” РїРѕРґСЃРєР°Р·РєР°.
+    return (
+        "РЎРєР°Р¶Рё В«РІРєР»СЋС‡Рё С€С‚СѓСЂРјР°РЅВ» РёР»Рё В«РІС‹РєР»СЋС‡Рё С€С‚СѓСЂРјР°РЅВ». "
+        "РЎРµР№С‡Р°СЃ С€С‚СѓСЂРјР°РЅ %s."
+        % ("РІРєР»СЋС‡С‘РЅ" if navigator_enabled else "РІС‹РєР»СЋС‡РµРЅ")
+    )
 
 
 def extract_wake_command(text):
-    """Старая мягкая функция — оставлена для совместимости."""
+    """РЎС‚Р°СЂР°СЏ РјСЏРіРєР°СЏ С„СѓРЅРєС†РёСЏ вЂ” РѕСЃС‚Р°РІР»РµРЅР° РґР»СЏ СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚Рё."""
     raw = (text or "").strip()
-    low = raw.lower().replace("ё", "е")
+    low = raw.lower().replace("С‘", "Рµ")
     match = re.search(
-        r"\bкат(я|ю|е|ь|ей|юша|юши|юше|юшу|юш|"
-        r"енька|еньки|еньке|еньку|еньк|ерина|ерины|ерине|ерину|ерин)\b",
+        r"\bРєР°С‚(СЏ|СЋ|Рµ|СЊ|РµР№|СЋС€Р°|СЋС€Рё|СЋС€Рµ|СЋС€Сѓ|СЋС€|"
+        r"РµРЅСЊРєР°|РµРЅСЊРєРё|РµРЅСЊРєРµ|РµРЅСЊРєСѓ|РµРЅСЊРє|РµСЂРёРЅР°|РµСЂРёРЅС‹|РµСЂРёРЅРµ|РµСЂРёРЅСѓ|РµСЂРёРЅ)\b",
         low,
     )
     if not match:
         return None
     command = (raw[:match.start()] + " " + raw[match.end():]).strip(
-        " ,.!?:;-—"
+        " ,.!?:;-вЂ”"
     )
     command = re.sub(
-        r"^(слушай|эй|алло|привет)\b[\s,!.:-]*",
+        r"^(СЃР»СѓС€Р°Р№|СЌР№|Р°Р»Р»Рѕ|РїСЂРёРІРµС‚)\b[\s,!.:-]*",
         "",
         command,
         flags=re.IGNORECASE,
-    ).strip(" ,.!?:;-—")
+    ).strip(" ,.!?:;-вЂ”")
     return command
 
 
-# --- Нечёткое распознавание имени «Катя», как у Алисы ---
+# --- РќРµС‡С‘С‚РєРѕРµ СЂР°СЃРїРѕР·РЅР°РІР°РЅРёРµ РёРјРµРЅРё В«РљР°С‚СЏВ», РєР°Рє Сѓ РђР»РёСЃС‹ ---
 _NAME_VARIANTS = (
-    "катя", "катю", "кате", "катюша", "катюши", "катюше",
-    "катенька", "катеньки", "катерина", "катерины", "катерине",
-    "катяй", "като", "хатя", "кать",
+    "РєР°С‚СЏ", "РєР°С‚СЋ", "РєР°С‚Рµ", "РєР°С‚СЋС€Р°", "РєР°С‚СЋС€Рё", "РєР°С‚СЋС€Рµ",
+    "РєР°С‚РµРЅСЊРєР°", "РєР°С‚РµРЅСЊРєРё", "РєР°С‚РµСЂРёРЅР°", "РєР°С‚РµСЂРёРЅС‹", "РєР°С‚РµСЂРёРЅРµ",
+    "РєР°С‚СЏР№", "РєР°С‚Рѕ", "С…Р°С‚СЏ", "РєР°С‚СЊ",
 )
 
 
 def _find_name_in_phrase(phrase):
     """
-    Возвращает (word, start, end) первого слова, похожего на имя «Катя»,
-    или None. difflib с порогом 0.75 — как в задании.
+    Р’РѕР·РІСЂР°С‰Р°РµС‚ (word, start, end) РїРµСЂРІРѕРіРѕ СЃР»РѕРІР°, РїРѕС…РѕР¶РµРіРѕ РЅР° РёРјСЏ В«РљР°С‚СЏВ»,
+    РёР»Рё None. difflib СЃ РїРѕСЂРѕРіРѕРј 0.75 вЂ” РєР°Рє РІ Р·Р°РґР°РЅРёРё.
     """
-    low = (phrase or "").lower().replace("ё", "е")
-    for m in re.finditer(r"[a-zа-я]+", low):
+    low = (phrase or "").lower().replace("С‘", "Рµ")
+    for m in re.finditer(r"[a-zР°-СЏ]+", low):
         word = m.group()
         if word in _NAME_VARIANTS:
             return word, m.start(), m.end()
@@ -2364,24 +2183,24 @@ def _find_name_in_phrase(phrase):
 
 
 def extract_command_excluding_name(phrase, start, end):
-    """Убирает найденное имя из фразы и возвращает оставшуюся команду."""
+    """РЈР±РёСЂР°РµС‚ РЅР°Р№РґРµРЅРЅРѕРµ РёРјСЏ РёР· С„СЂР°Р·С‹ Рё РІРѕР·РІСЂР°С‰Р°РµС‚ РѕСЃС‚Р°РІС€СѓСЋСЃСЏ РєРѕРјР°РЅРґСѓ."""
     before = (phrase or "")[:start].strip()
     after = (phrase or "")[end:].strip()
-    command = (before + " " + after).strip(" ,.!?:;-—")
+    command = (before + " " + after).strip(" ,.!?:;-вЂ”")
     command = re.sub(
-        r"^(слушай|эй|алло|привет)\b[\s,!.:-]*",
+        r"^(СЃР»СѓС€Р°Р№|СЌР№|Р°Р»Р»Рѕ|РїСЂРёРІРµС‚)\b[\s,!.:-]*",
         "",
         command,
         flags=re.IGNORECASE,
-    ).strip(" ,.!?:;-—")
+    ).strip(" ,.!?:;-вЂ”")
     return command
 
 
-# --- Быстрый фильтр приветствий ---
+# --- Р‘С‹СЃС‚СЂС‹Р№ С„РёР»СЊС‚СЂ РїСЂРёРІРµС‚СЃС‚РІРёР№ ---
 _GREETING_PREFIXES = (
-    "привет", "приветик", "ку", "хай", "ты тут", "как дела",
-    "здравствуй", "добрый день", "добрый вечер", "доброе утро",
-    "здарова", "здорово", "hello", "hi",
+    "РїСЂРёРІРµС‚", "РїСЂРёРІРµС‚РёРє", "РєСѓ", "С…Р°Р№", "С‚С‹ С‚СѓС‚", "РєР°Рє РґРµР»Р°",
+    "Р·РґСЂР°РІСЃС‚РІСѓР№", "РґРѕР±СЂС‹Р№ РґРµРЅСЊ", "РґРѕР±СЂС‹Р№ РІРµС‡РµСЂ", "РґРѕР±СЂРѕРµ СѓС‚СЂРѕ",
+    "Р·РґР°СЂРѕРІР°", "Р·РґРѕСЂРѕРІРѕ", "hello", "hi",
 )
 
 
@@ -2397,59 +2216,61 @@ def _is_greeting(low):
 
 
 def process_command(user_text, from_voice=False):
-    add_message("Ты", user_text)
+    add_message("РўС‹", user_text)
     low = _normalize_text(user_text)
 
-    # Быстрый фильтр приветствий — сразу в чат, минуя поиск программ.
+    # Р‘С‹СЃС‚СЂС‹Р№ С„РёР»СЊС‚СЂ РїСЂРёРІРµС‚СЃС‚РІРёР№ вЂ” СЃСЂР°Р·Сѓ РІ С‡Р°С‚, РјРёРЅСѓСЏ РїРѕРёСЃРє РїСЂРѕРіСЂР°РјРј.
     if _is_greeting(low):
         answer = brain.chat_only(user_text)
-        add_message("Катя", answer)
+        add_message("РљР°С‚СЏ", answer)
         say_text(answer)
         return
 
     nav_answer = handle_navigator_command(user_text)
     if nav_answer is not None:
+        add_message("РљР°С‚СЏ", nav_answer)
+        say_text(nav_answer)
         return
 
     music_answer = handle_music_command(user_text)
     if music_answer is not None:
-        add_message("Катя", music_answer)
+        add_message("РљР°С‚СЏ", music_answer)
         if not music.opened:
             say_text(music_answer)
         return
 
     feature_answer = handle_new_features_command(user_text)
     if feature_answer is not None:
-        add_message("Катя", feature_answer)
+        add_message("РљР°С‚СЏ", feature_answer)
         say_text(feature_answer)
         return
 
     direct_answer = handle_direct_command(user_text)
     if direct_answer is not None:
-        add_message("Катя", direct_answer)
+        add_message("РљР°С‚СЏ", direct_answer)
         say_text(direct_answer)
         return
 
-    # Для запуска программ сначала пробуем офлайн-сопоставление по названию.
+    # Р”Р»СЏ Р·Р°РїСѓСЃРєР° РїСЂРѕРіСЂР°РјРј СЃРЅР°С‡Р°Р»Р° РїСЂРѕР±СѓРµРј РѕС„Р»Р°Р№РЅ-СЃРѕРїРѕСЃС‚Р°РІР»РµРЅРёРµ РїРѕ РЅР°Р·РІР°РЅРёСЋ.
     app = _find_app(user_text)
     if app and launcher.run_by_name(app):
-        answer = "Запускаю %s!" % app
-        add_message("Катя", answer)
+        answer = "Р—Р°РїСѓСЃРєР°СЋ %s!" % app
+        add_message("РљР°С‚СЏ", answer)
         say_text(answer)
         return
 
-    # Если офлайн не получилось, даём модели короткий список кандидатов.
+    # Р•СЃР»Рё РѕС„Р»Р°Р№РЅ РЅРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ, РґР°С‘Рј РјРѕРґРµР»Рё РєРѕСЂРѕС‚РєРёР№ СЃРїРёСЃРѕРє РєР°РЅРґРёРґР°С‚РѕРІ.
     apps_names = _candidate_apps(user_text, limit=15)
     if apps_names:
         decision = brain.decide_action(user_text, apps_names)
         if decision in launcher.found_apps and launcher.run_by_name(decision):
-            answer = "Запускаю %s!" % decision
-            add_message("Катя", answer)
+            answer = "Р—Р°РїСѓСЃРєР°СЋ %s!" % decision
+            add_message("РљР°С‚СЏ", answer)
             say_text(answer)
             return
 
     answer = brain.chat_only(user_text)
-    add_message("Катя", answer)
+    add_message("РљР°С‚СЏ", answer)
     say_text(answer)
 
 
@@ -2464,286 +2285,38 @@ def send_text(event=None):
 
 
 def start_katya():
-    add_message("Система", "Смотрю на экран и думаю...")
+    add_message("РЎРёСЃС‚РµРјР°", "РЎРјРѕС‚СЂСЋ РЅР° СЌРєСЂР°РЅ Рё РґСѓРјР°СЋ...")
     shot_path = os.path.join(tempfile.gettempdir(), "katya_eye.jpg")
     try:
         safe_take_screenshot(shot_path)
-    except Exception:
-        shot_path = os.path.join(tempfile.gettempdir(), "eye_test.jpg")
-    try:
         answer = brain.check_fight(shot_path)
-    except Exception:
-        answer = "Не получилось проанализировать экран."
-    upper = (answer or "").strip().upper()
-    if upper.startswith("ПАУЗА"):
-        add_message("Катя", "Похоже, игра свёрнута или пауза.")
-        say_text("Похоже, игра на паузе.")
-        return
-    if upper.startswith("СПРОСИ_ИГРУ"):
-        add_message(
-            "Катя", "Во что ты играешь? Напиши или скажи название игры."
-        )
-        say_text("Во что ты играешь? Скажи название игры.")
-        ask_game_name_async()
-        return
-    add_message("Катя", answer)
-    say_text(answer)
-
-
-def talk_katya():
-    if not _listen_lock.acquire(blocking=False):
-        add_message("Система", "Микрофон уже слушает.")
-        return
-    try:
-        while _is_speaking():
-            time.sleep(0.1)
-        add_message("Система", "Слушаю микрофон...")
-        set_status("слушаю...", CYAN)
-        question = ear.listen(seconds=5)
-        if question:
-            set_status("думаю", CYAN)
-            process_command(question, from_voice=True)
-            set_status("на связи", GREEN)
-        else:
-            add_message("Катя", "Не расслышала, попробуй ещё раз.")
-            set_status("на связи", GREEN)
+        add_message("РљР°С‚СЏ", answer)
+        if answer and answer != "РЎРџР РћРЎР_РР“Р РЈ":
+            say_text(answer)
+        elif answer == "РЎРџР РћРЎР_РР“Р РЈ":
+            add_message("РЎРёСЃС‚РµРјР°", "РќРµ РїРѕРЅСЏР»Р° РёРіСЂСѓ. РЎРєР°Р¶Рё РЅР°Р·РІР°РЅРёРµ.")
+    except Exception as error:
+        add_message("РЎРёСЃС‚РµРјР°", "РћС€РёР±РєР° СЃРєСЂРёРЅС€РѕС‚Р°: %s" % error)
     finally:
-        _listen_lock.release()
-
-
-def ask_game_name_async():
-    def worker():
-        if not _listen_lock.acquire(blocking=False):
-            return
         try:
-            while _is_speaking():
-                time.sleep(0.1)
-            set_status("жду название игры", YELLOW)
-            name = ear.listen(seconds=5)
-            if name:
-                found = _find_name_in_phrase(name)
-                if found:
-                    _w, s, e = found
-                    name = extract_command_excluding_name(name, s, e)
-                if not name:
-                    set_status("на связи", GREEN)
-                    return
-                brain.set_game(name)
-                add_message(
-                    "Катя", "Запомнила игру: %s." % brain.current_game
-                )
-                say_text("Запомнила. Игра: %s." % brain.current_game)
-            else:
-                add_message(
-                    "Катя",
-                    "Не расслышала название игры. Напиши его в чат.",
-                )
-            set_status("на связи", GREEN)
-        finally:
-            _listen_lock.release()
-
-    threading.Thread(target=worker, daemon=True).start()
-
-
-def _show_window_for_voice():
-    def _ui():
-        global user_minimized
-        try:
-            user_minimized = False
-            window.deiconify()
-            window.lift()
-            window.attributes("-topmost", bool(topmost_enabled))
-            window.focus_force()
+            if os.path.exists(shot_path):
+                os.remove(shot_path)
         except Exception:
             pass
 
-    try:
-        window.after(0, _ui)
-    except Exception:
-        pass
 
-
-def _is_speaking():
-    try:
-        return _speaking.is_set() or (not speech_queue.empty())
-    except Exception:
-        return False
-
-
-def wake_word_loop():
-    while True:
-        try:
-            if not auto_listen_enabled:
-                time.sleep(0.25)
-                continue
-            if _is_speaking():
-                time.sleep(0.15)
-                continue
-            if not _listen_lock.acquire(blocking=False):
-                time.sleep(0.1)
-                continue
-            try:
-                if not auto_listen_enabled or _is_speaking():
-                    time.sleep(0.1)
-                    continue
-                phrase = ear.listen(seconds=2)
-            finally:
-                _listen_lock.release()
-            if not phrase:
-                continue
-
-            # Нечёткое распознавание имени «Катя» (как у Алисы)
-            found = _find_name_in_phrase(phrase)
-            if not found:
-                continue
-            _matched_word, start_pos, end_pos = found
-            command = extract_command_excluding_name(
-                phrase, start_pos, end_pos
-            )
-
-            # Мгновенная реакция: показываем окно и статус.
-            _show_window_for_voice()
-            set_status("слушаю...", CYAN)
-
-            if not command:
-                add_message("Катя", "Да!")
-                # Говорим коротко и ждём окончания, чтобы не услышать саму себя.
-                say_text("Да!", wait=True)
-                if not _listen_lock.acquire(blocking=False):
-                    continue
-                try:
-                    set_status("слушаю...", CYAN)
-                    follow = ear.listen(seconds=5)
-                finally:
-                    _listen_lock.release()
-                if follow:
-                    set_status("думаю", CYAN)
-                    process_command(follow, from_voice=True)
-                    set_status("на связи", GREEN)
-                else:
-                    add_message("Катя", "Не расслышала команду.")
-                    set_status("на связи", GREEN)
-                continue
-
-            # Команда сказана слитно с именем — выполняем сразу.
-            set_status("думаю", CYAN)
-            process_command(command, from_voice=True)
-            set_status("на связи", GREEN)
-        except Exception:
-            time.sleep(0.2)
-
-
-def navigator_loop():
-    global _last_navigator_tip, _last_navigator_at
-    while True:
-        try:
-            if not navigator_enabled:
-                time.sleep(1.0)
-                continue
-            now = time.time()
-            wait_for = 4.0 - (now - _last_navigator_at)
-            if wait_for > 0:
-                time.sleep(min(wait_for, 0.4))
-                continue
-            _last_navigator_at = time.time()
-            if not navigator_enabled:
-                continue
-            shot_path = os.path.join(tempfile.gettempdir(), "katya_nav.jpg")
-            try:
-                safe_take_screenshot(shot_path)
-            except Exception:
-                continue
-            try:
-                answer = brain.check_fight(shot_path)
-            except Exception:
-                continue
-            text = (answer or "").strip()
-            if not text:
-                continue
-            upper = text.upper()
-            if upper.startswith("ПАУЗА"):
-                continue
-            if upper.startswith("СПРОСИ_ИГРУ"):
-                if _last_navigator_tip != "СПРОСИ_ИГРУ":
-                    _last_navigator_tip = "СПРОСИ_ИГРУ"
-                    add_message(
-                        "Катя",
-                        "Во что ты играешь? Назови игру, и я подскажу лучше.",
-                    )
-                    say_text("Во что ты играешь?")
-                    ask_game_name_async()
-                continue
-            if text == _last_navigator_tip:
-                continue
-            _last_navigator_tip = text
-            add_message("Катя", "[Штурман] " + text)
-            say_text(text)
-            try:
-                gc.collect()
-            except Exception:
-                pass
-        except Exception:
-            time.sleep(1.0)
-
-
-def hotkey_loop():
-    # Глобальная горячая клавиша F8 (работает даже поверх игры)
-    vk_f8 = 0x77
-    was_down = False
-    while True:
-        try:
-            down = bool(
-                ctypes.windll.user32.GetAsyncKeyState(vk_f8) & 0x8000
-            )
-            if down and not was_down:
-                window.after(0, hide_or_show_window)
-            was_down = down
-        except Exception:
-            pass
-        time.sleep(0.05)
-
-
-_last_gc_at = 0.0
-
-
-def watch_music():
-    global _last_gc_at
-    try:
-        if (
-            music.opened
-            and not music.paused
-            and time.time() - music.started_at > 2
-            and music.mode() == "stopped"
-        ):
-            path = music.next()
-            ui_queue.put(("music_ui",))
-            if path is None:
-                stop_playback()
-            else:
-                add_message("Катя", "Дальше: %s." % music.current_name())
-        now = time.time()
-        if now - _last_gc_at > 60:
-            _last_gc_at = now
-            gc.collect()
-    except Exception:
-        pass
-    window.after(1200, watch_music)
-
-
-composer = tkinter.Frame(window, bg=BG)
-composer.pack(fill="x", padx=18, pady=(10, 6))
-
-entry_wrap = tkinter.Frame(
-    composer,
-    bg=CARD_2,
+# --- UI: РїРѕР»Рµ РІРІРѕРґР° Рё РєРЅРѕРїРєРё ---
+input_card = tkinter.Frame(
+    window,
+    bg=CARD,
     highlightbackground=BORDER,
     highlightthickness=1,
     bd=0,
 )
-entry_wrap.pack(side="left", fill="x", expand=True, padx=(0, 10))
+input_card.pack(fill="x", padx=18, pady=(0, 10))
 
 entry_box = tkinter.Entry(
-    entry_wrap,
+    input_card,
     bg=CARD_2,
     fg=TEXT,
     insertbackground=TEXT,
@@ -2751,217 +2324,25 @@ entry_box = tkinter.Entry(
     relief="flat",
     bd=0,
 )
-entry_box.pack(fill="x", padx=14, pady=13)
-entry_box.insert(0, "Спроси что-нибудь...")
+entry_box.pack(
+    side="left", fill="x", expand=True, padx=(12, 8), pady=10, ipady=6
+)
 entry_box.bind("<Return>", send_text)
 
-placeholder_active = {"value": True}
-
-
-def clear_placeholder(_event):
-    if placeholder_active["value"]:
-        entry_box.delete(0, tkinter.END)
-        entry_box.config(fg=TEXT)
-        placeholder_active["value"] = False
-
-
-def restore_placeholder(_event):
-    if not entry_box.get().strip():
-        entry_box.delete(0, tkinter.END)
-        entry_box.insert(0, "Спроси что-нибудь...")
-        entry_box.config(fg=MUTED)
-        placeholder_active["value"] = True
-
-
-entry_box.config(fg=MUTED)
-entry_box.bind("<FocusIn>", clear_placeholder)
-entry_box.bind("<FocusOut>", restore_placeholder)
-
 send_button = make_button(
-    composer,
-    "Отправить",
+    input_card,
+    "РћС‚РїСЂР°РІРёС‚СЊ",
     send_text,
     ACCENT,
     "white",
     ACCENT_HOVER,
-    padx=18,
-    pady=12,
-)
-send_button.pack(side="right")
-
-controls_bar = tkinter.Frame(window, bg=BG)
-controls_bar.pack(fill="x", padx=18, pady=(0, 8))
-
-topmost_button = make_button(
-    controls_bar,
-    "Поверх окон: ВКЛ",
-    lambda: toggle_topmost(),
-    CYAN,
-    DARK_TEXT,
-    CYAN_HOVER,
     font=(FONT, 9, "bold"),
-    padx=10,
-    pady=9,
-)
-topmost_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
-
-auto_listen_button = make_button(
-    controls_bar,
-    "Авто-слух: ВКЛ",
-    lambda: toggle_auto_listen(),
-    "#1a2233",
-    GREEN,
-    "#223049",
-    font=(FONT, 9, "bold"),
-    padx=10,
-    pady=9,
-)
-auto_listen_button.pack(side="left", fill="x", expand=True, padx=6)
-
-navigator_button = make_button(
-    controls_bar,
-    "Штурман: ВЫКЛ",
-    lambda: toggle_navigator(),
-    "#1a1d24",
-    MUTED,
-    "#252a33",
-    font=(FONT, 9, "bold"),
-    padx=10,
-    pady=9,
-)
-navigator_button.pack(side="left", fill="x", expand=True, padx=(6, 0))
-
-
-def update_auto_listen_button():
-    if auto_listen_enabled:
-        auto_listen_button.config(
-            text="Авто-слух: ВКЛ",
-            fg=GREEN,
-            bg="#1a2233",
-            activebackground="#223049",
-        )
-    else:
-        auto_listen_button.config(
-            text="Авто-слух: ВЫКЛ",
-            fg=MUTED,
-            bg="#1a1d24",
-            activebackground="#252a33",
-        )
-
-
-def toggle_auto_listen(silent=False):
-    global auto_listen_enabled
-    auto_listen_enabled = not auto_listen_enabled
-    update_auto_listen_button()
-    if not silent:
-        state = "включён" if auto_listen_enabled else "выключен"
-        add_message("Система", "Авто-слух: %s." % state)
-
-
-def update_navigator_button():
-    if navigator_enabled:
-        navigator_button.config(
-            text="Штурман: ВКЛ",
-            fg="#ffd6a6",
-            bg="#3a2412",
-            activebackground="#4a2f18",
-        )
-    else:
-        navigator_button.config(
-            text="Штурман: ВЫКЛ",
-            fg=MUTED,
-            bg="#1a1d24",
-            activebackground="#252a33",
-        )
-
-
-def toggle_navigator(force=None, silent=False):
-    global navigator_enabled, _last_navigator_tip
-    new_state = (not navigator_enabled) if force is None else bool(force)
-    if new_state == navigator_enabled:
-        if not silent:
-            add_message(
-                "Система",
-                "Штурман уже %s."
-                % ("включён" if navigator_enabled else "выключен"),
-            )
-        return
-    navigator_enabled = new_state
-    _last_navigator_tip = ""
-    update_navigator_button()
-    if not silent:
-        if navigator_enabled:
-            add_message(
-                "Система",
-                "Игровой штурман включён: смотрю экран каждые 4 секунды.",
-            )
-            say_text("Штурман включён.")
-        else:
-            add_message("Система", "Игровой штурман выключен.")
-            say_text("Штурман выключен.")
-
-
-def hide_or_show_window():
-    try:
-        state = window.state()
-    except Exception:
-        state = "normal"
-    try:
-        if state == "iconic" or not window.winfo_viewable():
-            window.deiconify()
-            window.after(
-                50,
-                lambda: (
-                    window.lift(),
-                    window.attributes("-topmost", bool(topmost_enabled)),
-                    window.focus_force(),
-                ),
-            )
-        else:
-            window.iconify()
-    except Exception:
-        try:
-            window.deiconify()
-        except Exception:
-            pass
-
-
-actions = tkinter.Frame(window, bg=BG)
-actions.pack(fill="x", padx=18, pady=(0, 10))
-
-btn_screen = make_button(
-    actions,
-    "Экран",
-    lambda: threading.Thread(target=start_katya, daemon=True).start(),
-    CARD_2,
-    TEXT,
-    "#222a3b",
+    padx=14,
     pady=8,
 )
-btn_screen.pack(side="left", fill="x", expand=True, padx=(0, 6))
+send_button.pack(side="right", padx=(0, 10))
 
-btn_voice = make_button(
-    actions,
-    "Голос",
-    lambda: threading.Thread(target=talk_katya, daemon=True).start(),
-    CYAN,
-    DARK_TEXT,
-    CYAN_HOVER,
-    pady=8,
-)
-btn_voice.pack(side="left", fill="x", expand=True, padx=6)
-
-btn_music = make_button(
-    actions,
-    "Музыка",
-    music_play_pause,
-    PINK,
-    DARK_TEXT,
-    PINK_HOVER,
-    pady=8,
-)
-btn_music.pack(side="left", fill="x", expand=True, padx=(6, 0))
-
+# --- РњСѓР·С‹РєР°Р»СЊРЅС‹Р№ Р±Р»РѕРє ---
 music_card = tkinter.Frame(
     window,
     bg=CARD,
@@ -2971,169 +2352,197 @@ music_card = tkinter.Frame(
 )
 music_card.pack(fill="x", padx=18, pady=(0, 10))
 
-music_head = tkinter.Frame(music_card, bg=CARD)
-music_head.pack(fill="x", padx=12, pady=(10, 2))
+music_title = tkinter.Frame(music_card, bg=CARD)
+music_title.pack(fill="x", padx=14, pady=(10, 2))
 tkinter.Label(
-    music_head,
-    text="Музыка",
+    music_title,
+    text="РњСѓР·С‹РєР°",
     bg=CARD,
     fg=TEXT,
-    font=(FONT, 9, "bold"),
+    font=(FONT, 10, "bold"),
 ).pack(side="left")
 music_status = tkinter.Label(
-    music_head,
-    text="локально",
+    music_title,
+    text="Р»РѕРєР°Р»СЊРЅРѕ",
     bg=CARD,
     fg=MUTED,
-    font=(FONT, 9),
+    font=(FONT, 8),
 )
 music_status.pack(side="right")
 
 music_label = tkinter.Label(
     music_card,
-    text="Нажми «Играть» — включу музыку из папки music",
+    text="Р”РѕР±Р°РІСЊ MP3 РёР»Рё WAV РІ РїР°РїРєСѓ music СЂСЏРґРѕРј СЃ РїСЂРѕРіСЂР°РјРјРѕР№",
     bg=CARD,
     fg=MUTED,
     font=(FONT, 9),
     anchor="w",
-    justify="left",
-    wraplength=460,
 )
-music_label.pack(fill="x", padx=12, pady=(0, 8))
+music_label.pack(fill="x", padx=14, pady=(0, 8))
 
-music_controls = tkinter.Frame(music_card, bg=CARD)
-music_controls.pack(fill="x", padx=10, pady=(0, 10))
+music_buttons = tkinter.Frame(music_card, bg=CARD)
+music_buttons.pack(fill="x", padx=14, pady=(0, 10))
 
-btn_prev = make_button(
-    music_controls, "Пред", music_prev_track, CARD_2, TEXT, "#222a3b", pady=7
+music_prev_button = make_button(
+    music_buttons,
+    "вЏ®",
+    music_prev_track,
+    CARD_2,
+    TEXT,
+    "#223049",
+    font=(FONT, 11, "bold"),
+    padx=10,
+    pady=6,
 )
-btn_prev.pack(side="left", fill="x", expand=True, padx=3)
+music_prev_button.pack(side="left", padx=(0, 6))
 
 music_toggle_button = make_button(
-    music_controls,
-    "Играть",
+    music_buttons,
+    "РРіСЂР°С‚СЊ",
     music_play_pause,
-    ACCENT,
-    "white",
-    ACCENT_HOVER,
-    pady=7,
+    CYAN,
+    DARK_TEXT,
+    CYAN_HOVER,
+    font=(FONT, 9, "bold"),
+    padx=14,
+    pady=6,
 )
-music_toggle_button.pack(side="left", fill="x", expand=True, padx=3)
+music_toggle_button.pack(side="left", padx=(0, 6))
 
-btn_next = make_button(
-    music_controls, "След", music_next_track, CARD_2, TEXT, "#222a3b", pady=7
+music_next_button = make_button(
+    music_buttons,
+    "вЏ­",
+    music_next_track,
+    CARD_2,
+    TEXT,
+    "#223049",
+    font=(FONT, 11, "bold"),
+    padx=10,
+    pady=6,
 )
-btn_next.pack(side="left", fill="x", expand=True, padx=3)
+music_next_button.pack(side="left", padx=(0, 6))
 
-btn_stop = make_button(
-    music_controls,
-    "Стоп",
+music_stop_button = make_button(
+    music_buttons,
+    "РЎС‚РѕРї",
     music_stop,
     "#2a1b1f",
     "#fda4af",
     "#3a242a",
-    pady=7,
+    font=(FONT, 9, "bold"),
+    padx=12,
+    pady=6,
 )
-btn_stop.pack(side="left", fill="x", expand=True, padx=3)
+music_stop_button.pack(side="right")
 
-footer = tkinter.Frame(window, bg=BG)
-footer.pack(fill="x", padx=18, pady=(0, 12))
-tkinter.Label(
-    footer,
-    text=(
-        "Enter - отправить  |  F8 - скрыть/показать  |  "
-        "\"Катя\" - голосовая команда"
-    ),
-    bg=BG,
-    fg=MUTED,
-    font=(FONT, 8),
-).pack(side="left")
-tkinter.Label(
-    footer,
-    text="модель: " + opt.model_name,
-    bg=BG,
-    fg=MUTED,
-    font=(FONT, 8),
-).pack(side="right")
+# --- РќРёР¶РЅРёРµ РєРЅРѕРїРєРё ---
+bottom_card = tkinter.Frame(window, bg=BG)
+bottom_card.pack(fill="x", padx=18, pady=(0, 12))
 
+screenshot_button = make_button(
+    bottom_card,
+    "РЎРјРѕС‚СЂРµС‚СЊ СЌРєСЂР°РЅ",
+    lambda: threading.Thread(target=start_katya, daemon=True).start(),
+    PINK,
+    DARK_TEXT,
+    PINK_HOVER,
+    font=(FONT, 9, "bold"),
+    padx=14,
+    pady=10,
+)
+screenshot_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
-def on_close():
-    try:
-        music.stop()
-    except Exception:
-        pass
-    window.destroy()
+listen_button = make_button(
+    bottom_card,
+    "РЎР»СѓС€Р°С‚СЊ",
+    lambda: toggle_listen(),
+    CYAN,
+    DARK_TEXT,
+    CYAN_HOVER,
+    font=(FONT, 9, "bold"),
+    padx=14,
+    pady=10,
+)
+listen_button.pack(side="left", fill="x", expand=True, padx=(6, 6))
 
-
-window.protocol("WM_DELETE_WINDOW", on_close)
-
-
-def _on_minimize(event):
-    global user_minimized
-    try:
-        if event.widget == window and window.state() == "iconic":
-            user_minimized = True
-    except Exception:
-        pass
-
-
-def _on_restore(event):
-    global user_minimized
-    try:
-        if event.widget == window and window.state() != "iconic":
-            user_minimized = False
-    except Exception:
-        pass
+topmost_button = make_button(
+    bottom_card,
+    "РџРѕРІРµСЂС… РѕРєРѕРЅ: Р’РљР›",
+    toggle_topmost,
+    CYAN,
+    DARK_TEXT,
+    CYAN_HOVER,
+    font=(FONT, 9, "bold"),
+    padx=14,
+    pady=10,
+)
+topmost_button.pack(side="left", fill="x", expand=True, padx=(6, 0))
 
 
-window.bind("<Unmap>", _on_minimize)
-window.bind("<Map>", _on_restore)
+def toggle_listen():
+    global auto_listen_enabled
+    auto_listen_enabled = not auto_listen_enabled
+    if auto_listen_enabled:
+        listen_button.config(
+            text="РЎР»СѓС€Р°С‚СЊ",
+            bg=CYAN,
+            fg=DARK_TEXT,
+            activebackground=CYAN_HOVER,
+        )
+        set_status("РЅР° СЃРІСЏР·Рё", GREEN)
+    else:
+        listen_button.config(
+            text="РџР°СѓР·Р°",
+            bg="#2a1b1f",
+            fg="#fda4af",
+            activebackground="#3a242a",
+        )
+        set_status("РїР°СѓР·Р°", YELLOW)
 
 
-def check_queue():
+def _voice_loop():
+    while True:
+        try:
+            if auto_listen_enabled and not _speaking.is_set():
+                text = ear.listen()
+                if text and auto_listen_enabled:
+                    ui_queue.put(("voice", text))
+            else:
+                time.sleep(0.2)
+        except Exception:
+            time.sleep(0.5)
+
+
+threading.Thread(target=_voice_loop, daemon=True).start()
+
+
+def _ui_pump():
     try:
         while True:
             item = ui_queue.get_nowait()
-            if not item:
-                continue
             kind = item[0]
             if kind == "chat":
                 _add_message_ui(item[1], item[2])
             elif kind == "say":
                 speech_queue.put(item[1])
+            elif kind == "voice":
+                process_command(item[1], from_voice=True)
             elif kind == "music_ui":
                 update_music_ui()
-            elif kind == "status":
-                set_status(item[1], item[2])
     except queue.Empty:
         pass
-    except Exception:
-        pass
-    window.after(50, check_queue)
-
-
-add_message(
-    "Катя",
-    "Привет! Я Катя 3.0. Могу поговорить, открыть программу, "
-    "объяснить или перевести буфер обмена, поставить таймер, "
-    "проверить нагрузку ПК и включить музыку.",
-)
-update_pro_button()
-update_music_ui()
-watch_music()
-check_queue()
-update_topmost_button()
-update_auto_listen_button()
-update_navigator_button()
-if not maybe_show_eula():
     try:
-        window.destroy()
+        window.after(120, _ui_pump)
     except Exception:
         pass
-    sys.exit(0)
-threading.Thread(target=_verify_saved_license, daemon=True).start()
-threading.Thread(target=wake_word_loop, daemon=True).start()
-threading.Thread(target=navigator_loop, daemon=True).start()
-threading.Thread(target=hotkey_loop, daemon=True).start()
-entry_box.focus_set()
-window.mainloop()
+
+
+window.after(100, _ui_pump)
+
+if __name__ == "__main__":
+    if not maybe_show_eula():
+        window.destroy()
+    else:
+        update_pro_button()
+        update_topmost_button()
+        window.mainloop()

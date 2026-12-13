@@ -24,6 +24,7 @@
     <Compile Include="apps.py" />
     <Compile Include="brain.py" />
     <Compile Include="build_exe.py" />
+    <Compile Include="encrypt_key.py" />
     <Compile Include="eye.py" />
     <Compile Include="fix_files.py" />
     <Compile Include="music.py" />

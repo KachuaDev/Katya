@@ -1,7 +1,8 @@
-# -*- coding: cp1251 -*-
+# -*- coding: utf-8 -*-
 import base64
 import datetime
 import hashlib
+import hmac
 import os
 import sys
 import threading
@@ -21,6 +22,11 @@ try:
 except Exception:
     ollama = None
 
+try:
+    from gigachat import GigaChat
+except Exception:
+    GigaChat = None
+
 
 def _base_dir():
     if getattr(sys, "frozen", False):
@@ -28,27 +34,92 @@ def _base_dir():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-REMOTE_SERVER_URL_SOURCES = (
-    "https://raw.githubusercontent.com/KachuaDev/Katya/main/server_url.txt",
-    "https://cdn.jsdelivr.net/gh/KachuaDev/Katya@main/server_url.txt",
-)
-DEFAULT_SERVER_URL = "http://127.0.0.1:8000"
+# ---------------------------------------------------------------------------
+# РџСЂСЏРјРѕР№ GigaChat API (Р±РµР· РІРЅРµС€РЅРµРіРѕ СЃРµСЂРІРµСЂР° Рё С‚СѓРЅРЅРµР»СЏ).
+#
+# ENCRYPTED_GIGACHAT_KEY = base64(XOR(РєР»СЋС‡, SHA-256(РјР°СЃС‚РµСЂ-РїР°СЂРѕР»СЊ))).
+# Р—РЅР°С‡РµРЅРёСЏ РЅРёР¶Рµ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё Р·Р°РїРѕР»РЅСЏРµС‚ encrypt_key.py РёР· Р»РѕРєР°Р»СЊРЅРѕРіРѕ .env.
+# РћС‚РєСЂС‹С‚С‹Р№ РєР»СЋС‡ GigaChat РІ РєРѕРґРµ Рё РІ СЃР±РѕСЂРєРµ РЅРµ С…СЂР°РЅРёС‚СЃСЏ.
+# ---------------------------------------------------------------------------
+ENCRYPTED_GIGACHAT_KEY = "zxlkDr/XVTWpyKqipVhT9hFidjAlaZSCcRernypmDVfYN0oKvepNNqrYi7ymAGKpBEwMbiZ5pZZyF5qAPFgzEdsnSRK8+Vorq9/T4qU9U/IHdhxpMlePmHM5o9spdjxKzAwfWw=="
+PRO_KEY_HASH_HEX = "825d2266f2bd035ce48ce3d6e86a059b4b2146037f2dc6ef3d43c0e8700c6623"
+
+GIGACHAT_MODEL = "GigaChat-2"
+GIGACHAT_VISION_MODEL = "GigaChat-2-Pro"
+GIGACHAT_IMAGE_INTERVAL = 4.0
+
 FREE_CLOUD_URL = "https://text.pollinations.ai/openai"
 KEY_SALT = "KATYA_SECRET_2026"
 LICENSE_TERMS = (1, 3, 6, 12)
 
+# Р‘С‹СЃС‚СЂС‹Рµ РјРѕРґРµР»Рё Р±РµР· "СЂР°Р·РјС‹С€Р»РµРЅРёР№". qwen3-vl С‚СЂР°С‚РёС‚ РІРµСЃСЊ Р»РёРјРёС‚
+# РЅР° reasoning Рё РІРѕР·РІСЂР°С‰Р°РµС‚ РїСѓСЃС‚РѕР№ РѕС‚РІРµС‚, РїРѕСЌС‚РѕРјСѓ РґР»СЏ С‡Р°С‚Р° Р±РµСЂС‘Рј Qwen2.5.
+FAST_TEXT_MODEL = "qwen2.5:3b"
+FAST_VISION_MODEL = "qwen2.5vl:3b"
+TEXT_MODEL_CANDIDATES = (FAST_TEXT_MODEL, "qwen2.5:1.5b", "llama3.2:3b")
+VISION_MODEL_CANDIDATES = (FAST_VISION_MODEL, "qwen3-vl:4b", "qwen3-vl:2b")
 
-# Живой, харизматичный стиль ответов Кати
+
+# Р–РёРІРѕР№, С…Р°СЂРёР·РјР°С‚РёС‡РЅС‹Р№ СЃС‚РёР»СЊ РѕС‚РІРµС‚РѕРІ РљР°С‚Рё
 KATYA_STYLE = (
-    "Ты Катя - живой, харизматичный голосовой помощник на ПК. "
-    "Отвечай по-русски кратко: 1-2 предложения, дружелюбно, с лёгким юмором. "
-    "Никаких длинных рассуждений, списков и разметки. "
-    "Если слова распознаны с ошибками - догадайся по смыслу и ответь по делу."
+    "РўС‹ РљР°С‚СЏ - Р¶РёРІРѕР№, С…Р°СЂРёР·РјР°С‚РёС‡РЅС‹Р№ РіРѕР»РѕСЃРѕРІРѕР№ РїРѕРјРѕС‰РЅРёРє РЅР° РџРљ. "
+    "РћС‚РІРµС‡Р°Р№ РїРѕ-СЂСѓСЃСЃРєРё РєСЂР°С‚РєРѕ: 1-2 РїСЂРµРґР»РѕР¶РµРЅРёСЏ, РґСЂСѓР¶РµР»СЋР±РЅРѕ, СЃ Р»С‘РіРєРёРј СЋРјРѕСЂРѕРј. "
+    "РќРёРєР°РєРёС… РґР»РёРЅРЅС‹С… СЂР°СЃСЃСѓР¶РґРµРЅРёР№, СЃРїРёСЃРєРѕРІ Рё СЂР°Р·РјРµС‚РєРё. "
+    "Р•СЃР»Рё СЃР»РѕРІР° СЂР°СЃРїРѕР·РЅР°РЅС‹ СЃ РѕС€РёР±РєР°РјРё - РґРѕРіР°РґР°Р№СЃСЏ РїРѕ СЃРјС‹СЃР»Сѓ Рё РѕС‚РІРµС‚СЊ РїРѕ РґРµР»Сѓ."
 )
 
 
+def _xor_bytes(data, key):
+    return bytes(b ^ key[i % len(key)] for i, b in enumerate(data))
+
+
+def _xor_key():
+    """32-Р±Р°Р№С‚РѕРІС‹Р№ РєР»СЋС‡ XOR = SHA-256 РјР°СЃС‚РµСЂ-РїР°СЂРѕР»СЏ."""
+    try:
+        key = bytes.fromhex(PRO_KEY_HASH_HEX)
+    except Exception:
+        return b""
+    return key if len(key) == 32 else b""
+
+
+def _looks_like_credentials(value):
+    if not value or len(value) < 16 or len(value) > 4096:
+        return False
+    if any(not (32 <= ord(ch) < 127) for ch in value):
+        return False
+    if any(ch.isspace() for ch in value):
+        return False
+    return any(ch.isalnum() for ch in value)
+
+
+def _decrypt_gigachat_credentials():
+    """Р Р°СЃС€РёС„СЂРѕРІС‹РІР°РµС‚ GIGACHAT_CREDENTIALS РІСЃС‚СЂРѕРµРЅРЅС‹Рј РєР»СЋС‡РѕРј."""
+    if not ENCRYPTED_GIGACHAT_KEY:
+        return ""
+    key = _xor_key()
+    if not key:
+        return ""
+    try:
+        raw = base64.b64decode(ENCRYPTED_GIGACHAT_KEY.encode("ascii"))
+    except Exception:
+        return ""
+    try:
+        plain = _xor_bytes(raw, key).decode("utf-8").strip()
+    except Exception:
+        return ""
+    return plain if _looks_like_credentials(plain) else ""
+
+
+def _password_matches(password):
+    key = _xor_key()
+    if not key or not password:
+        return False
+    digest = hashlib.sha256(password.encode("utf-8")).digest()
+    return hmac.compare_digest(digest, key)
+
+
 def get_hwid():
-    """Стабильный идентификатор компьютера для привязки лицензии."""
+    """РЎС‚Р°Р±РёР»СЊРЅС‹Р№ РёРґРµРЅС‚РёС„РёРєР°С‚РѕСЂ РєРѕРјРїСЊСЋС‚РµСЂР° РґР»СЏ РїСЂРёРІСЏР·РєРё Р»РёС†РµРЅР·РёРё."""
     try:
         import winreg
 
@@ -87,7 +158,7 @@ def _parse_expiry(value):
 
 
 def _local_expiry(key):
-    """Локальная проверка формата и срока - запасной вариант без сети."""
+    """Р›РѕРєР°Р»СЊРЅР°СЏ РїСЂРѕРІРµСЂРєР° С„РѕСЂРјР°С‚Р° Рё СЃСЂРѕРєР° - Р·Р°РїР°СЃРЅРѕР№ РІР°СЂРёР°РЅС‚ Р±РµР· СЃРµС‚Рё."""
     parts = (key or "").strip().upper().split("-")
     if len(parts) != 4 or parts[0] != "KATYA":
         return None
@@ -118,222 +189,279 @@ def _local_expiry(key):
 class AiBrain:
     def __init__(self, model_name):
         self.model_name = model_name
-        self.current_game = "Неизвестная игра"
+        self.vision_model = model_name
+        self.text_model = ""
+        self._models_lock = threading.Lock()
+        self._models_resolved = False
+        self._autopull_started = False
+        self.current_game = "РќРµРёР·РІРµСЃС‚РЅР°СЏ РёРіСЂР°"
+
+        # Pro РІС‹РєР»СЋС‡РµРЅ РґРѕ РІРІРѕРґР° РїР°СЂРѕР»СЏ/РєР»СЋС‡Р°: Р·Р°С€РёС„СЂРѕРІР°РЅРЅС‹Р№ РєР»СЋС‡ РѕСЃС‚Р°С‘С‚СЃСЏ
+        # Р·Р°С€РёС„СЂРѕРІР°РЅРЅС‹Рј, РєР»РёРµРЅС‚С‹ GigaChat РЅРµ СЃРѕР·РґР°СЋС‚СЃСЏ.
         self.is_pro = False
         self.license_key = ""
-        self.hwid = get_hwid()
-        self.server_rejected = False
+        self.license_expiry = None
+        self._gigachat_credentials = ""
+        self._giga_lock = threading.Lock()
+        self._giga_clients = {}
 
-        env_server = (os.getenv("KATYA_SERVER_URL") or "").strip()
-        self.server_url = env_server.rstrip("/") if env_server else ""
-        self._server_url_resolved = bool(env_server)
+        self.hwid = get_hwid()
 
         self._image_lock = threading.Lock()
         self._last_image_at = 0.0
         self._last_image_answer = None
-        try:
-            self.image_interval = float(
-                os.getenv("GIGACHAT_IMAGE_INTERVAL") or 4.0
-            )
-        except Exception:
-            self.image_interval = 4.0
+        self.image_interval = GIGACHAT_IMAGE_INTERVAL
 
         self.last_error = ""
 
-    def set_pro(self, status, license_key=None):
-        if license_key is not None:
-            self.license_key = (license_key or "").strip().upper()
-        self.is_pro = bool(status) and bool(self.license_key)
-        if not self.is_pro:
+    # ------------------------------------------------------------------
+    # РњРѕРґРµР»Рё Ollama (Free-СЂРµР¶РёРј)
+    # ------------------------------------------------------------------
+    def _installed_models(self):
+        if ollama is None:
+            return set()
+        try:
+            data = ollama.list()
+        except Exception:
+            return set()
+        items = getattr(data, "models", None)
+        if items is None and isinstance(data, dict):
+            items = data.get("models", [])
+        names = set()
+        for item in items or []:
+            if isinstance(item, dict):
+                name = item.get("model") or item.get("name") or ""
+            else:
+                name = getattr(item, "model", "") or getattr(item, "name", "")
+            if name:
+                names.add(str(name))
+        return names
+
+    def _resolve_models(self, allow_pull=True):
+        installed = self._installed_models()
+        text = ""
+        env_text = (os.getenv("KATYA_TEXT_MODEL") or "").strip()
+        if env_text and env_text in installed:
+            text = env_text
+        if not text:
+            for name in TEXT_MODEL_CANDIDATES:
+                if name in installed:
+                    text = name
+                    break
+        vision = self.vision_model
+        if vision not in installed:
+            for name in VISION_MODEL_CANDIDATES:
+                if name in installed:
+                    vision = name
+                    break
+        need_pull = False
+        with self._models_lock:
+            self.text_model = text
+            self.vision_model = vision
+            self._models_resolved = True
+            if allow_pull and not text and not self._autopull_started:
+                self._autopull_started = True
+                need_pull = True
+        if need_pull:
+            threading.Thread(target=self._pull_fast_model, daemon=True).start()
+        return self.text_model
+
+    def _pull_fast_model(self):
+        """РћРґРёРЅ СЂР°Р· РґРѕРєР°С‡РёРІР°РµС‚ Р±С‹СЃС‚СЂСѓСЋ РјРѕРґРµР»СЊ, РµСЃР»Рё РµС‘ РЅРµС‚ РЅР° РџРљ."""
+        try:
+            import shutil
+            free = shutil.disk_usage(_base_dir()).free
+            if free < 4 * 1024 ** 3:
+                return
+            ollama.pull(FAST_TEXT_MODEL)
+            self._resolve_models(allow_pull=False)
+        except Exception as error:
+            self._log("ollama:СЃРєР°С‡РёРІР°РЅРёРµ", FAST_TEXT_MODEL, error)
+
+    # ------------------------------------------------------------------
+    # Pro-СЂРµР¶РёРј: РїСЂСЏРјРѕР№ GigaChat
+    # ------------------------------------------------------------------
+    def set_pro(self, status, key_or_pass=None):
+        """Р’РєР»СЋС‡Р°РµС‚/РІС‹РєР»СЋС‡Р°РµС‚ Pro.
+
+        РџСЂРёРЅРёРјР°РµС‚ РјР°СЃС‚РµСЂ-РїР°СЂРѕР»СЊ (KATYA-PRO-2026) РёР»Рё РІР°Р»РёРґРЅС‹Р№
+        Р»РёС†РµРЅР·РёРѕРЅРЅС‹Р№ РєР»СЋС‡ KATYA-{M}M-{YYYYMMDD}-{HASH}. РљР»СЋС‡ GigaChat
+        СЂР°СЃС€РёС„СЂРѕРІС‹РІР°РµС‚СЃСЏ С‚РѕР»СЊРєРѕ РїРѕСЃР»Рµ СѓСЃРїРµС€РЅРѕР№ РїСЂРѕРІРµСЂРєРё.
+        """
+        if not status:
+            self.is_pro = False
             self.license_key = ""
-        return self.is_pro
+            self.license_expiry = None
+            self._gigachat_credentials = ""
+            self._reset_gigachat_clients()
+            return False
 
-    def set_game(self, game_name):
-        name = (game_name or "").strip()
-        if name:
-            self.current_game = name
+        credential = (key_or_pass or "").strip()
+        if not credential:
+            self.last_error = "Р’РІРµРґРёС‚Рµ РїР°СЂРѕР»СЊ РґРѕСЃС‚СѓРїР° Pro."
+            return False
 
+        max_len = 128
+        if len(credential) > max_len:
+            self.last_error = "РЎР»РёС€РєРѕРј РґР»РёРЅРЅС‹Р№ РїР°СЂРѕР»СЊ РёР»Рё РєР»СЋС‡."
+            return False
+
+        # 1) РњР°СЃС‚РµСЂ-РїР°СЂРѕР»СЊ Pro.
+        if _password_matches(credential):
+            credentials = _decrypt_gigachat_credentials()
+            if not credentials:
+                self.last_error = (
+                    "РљР»СЋС‡ GigaChat РЅРµ РЅР°СЃС‚СЂРѕРµРЅ РІ СЌС‚РѕР№ СЃР±РѕСЂРєРµ. "
+                    "Р—Р°РїСѓСЃС‚РёС‚Рµ encrypt_key.py Рё РїРµСЂРµСЃРѕР±РµСЂРёС‚Рµ exe."
+                )
+                return False
+            self._gigachat_credentials = credentials
+            self.is_pro = True
+            self.license_key = ""
+            self.license_expiry = None
+            self.last_error = ""
+            return True
+
+        # 2) Р›РёС†РµРЅР·РёРѕРЅРЅС‹Р№ РєР»СЋС‡ СЃ Р»РѕРєР°Р»СЊРЅРѕР№ РїСЂРѕРІРµСЂРєРѕР№ СЃСЂРѕРєР°.
+        expiry = _local_expiry(credential)
+        if expiry is not None:
+            credentials = _decrypt_gigachat_credentials()
+            if not credentials:
+                self.last_error = "РљР»СЋС‡ GigaChat РЅРµ РЅР°СЃС‚СЂРѕРµРЅ РІ СЌС‚РѕР№ СЃР±РѕСЂРєРµ."
+                return False
+            self._gigachat_credentials = credentials
+            self.is_pro = True
+            self.license_key = credential.upper()
+            self.license_expiry = expiry
+            self.last_error = ""
+            return True
+
+        self.last_error = "РќРµРІРµСЂРЅС‹Р№ РїР°СЂРѕР»СЊ РґРѕСЃС‚СѓРїР° РёР»Рё Р»РёС†РµРЅР·РёРѕРЅРЅС‹Р№ РєР»СЋС‡."
+        return False
+
+    def verify_license(self, key):
+        """Р›РѕРєР°Р»СЊРЅР°СЏ РїСЂРѕРІРµСЂРєР° РєР»СЋС‡Р° (СЃРѕРІРјРµСЃС‚РёРјРѕСЃС‚СЊ СЃРѕ СЃС‚Р°СЂС‹Рј UI)."""
+        key = (key or "").strip()
+        result = {
+            "ok": False,
+            "error": "",
+            "rejected": False,
+            "offline": True,
+            "expiry": None,
+            "hwid": self.hwid,
+        }
+        if not key:
+            result["error"] = "Р’РІРµРґРёС‚Рµ РєР»СЋС‡ Р°РєС‚РёРІР°С†РёРё."
+            return result
+        if self.set_pro(True, key):
+            result.update(
+                ok=True,
+                expiry=self.license_expiry or _local_expiry(key),
+            )
+        else:
+            result["error"] = self.last_error or "РќРµРІРµСЂРЅС‹Р№ РёР»Рё РёСЃС‚С‘РєС€РёР№ РєР»СЋС‡."
+        return result
+
+    def _reset_gigachat_clients(self):
+        with self._giga_lock:
+            clients = list(self._giga_clients.values())
+            self._giga_clients = {}
+        for client in clients:
+            try:
+                closer = getattr(client, "close", None)
+                if callable(closer):
+                    closer()
+            except Exception:
+                pass
+
+    def _gigachat_client(self, model):
+        with self._giga_lock:
+            client = self._giga_clients.get(model)
+            if client is not None:
+                return client
+            if GigaChat is None:
+                raise RuntimeError("РјРѕРґСѓР»СЊ gigachat РЅРµ СѓСЃС‚Р°РЅРѕРІР»РµРЅ")
+            if not self._gigachat_credentials:
+                raise RuntimeError("РєР»СЋС‡ GigaChat РЅРµ СЂР°СЃС€РёС„СЂРѕРІР°РЅ")
+            client = GigaChat(
+                credentials=self._gigachat_credentials,
+                verify_ssl_certs=False,
+                model=model,
+                timeout=90,
+            )
+            self._giga_clients[model] = client
+            return client
+
+    def _ask_gigachat(self, prompt, image_path=None):
+        if not self.is_pro:
+            return None
+        if GigaChat is None:
+            self.last_error = "РњРѕРґСѓР»СЊ gigachat РЅРµ СѓСЃС‚Р°РЅРѕРІР»РµРЅ."
+            return None
+        if not self._gigachat_credentials:
+            self._gigachat_credentials = _decrypt_gigachat_credentials()
+        if not self._gigachat_credentials:
+            self.last_error = "РљР»СЋС‡ GigaChat РЅРµ СЂР°СЃС€РёС„СЂРѕРІР°РЅ."
+            return None
+
+        has_image = bool(image_path and os.path.exists(image_path))
+        model = GIGACHAT_VISION_MODEL if has_image else GIGACHAT_MODEL
+        messages = [
+            {"role": "system", "content": KATYA_STYLE},
+            {"role": "user", "content": prompt},
+        ]
+        try:
+            client = self._gigachat_client(model)
+            if has_image:
+                with open(image_path, "rb") as handle:
+                    uploaded = client.upload_file(handle)
+                messages[1]["attachments"] = [uploaded.id_]
+            try:
+                result = client.chat(
+                    {
+                        "messages": messages,
+                        "temperature": 0.4,
+                        "max_tokens": 400,
+                    }
+                )
+            except Exception:
+                # РќРµРєРѕС‚РѕСЂС‹Рµ РІРµСЂСЃРёРё API РЅРµ РїСЂРёРЅРёРјР°СЋС‚ СЂРѕР»СЊ system.
+                if has_image:
+                    return None
+                result = client.chat(
+                    {
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": KATYA_STYLE + "\n\n" + prompt,
+                            }
+                        ],
+                        "temperature": 0.4,
+                        "max_tokens": 400,
+                    }
+                )
+            content = ""
+            try:
+                content = result.choices[0].message.content or ""
+            except Exception:
+                content = ""
+            text = self._clean_reply(content)
+            if not text:
+                self.last_error = "GigaChat РІРµСЂРЅСѓР» РїСѓСЃС‚РѕР№ РѕС‚РІРµС‚."
+            return text or None
+        except Exception as error:
+            self._log("gigachat", model, error)
+            return None
+
+    # ------------------------------------------------------------------
+    # Free-СЂРµР¶РёРј: Р»РѕРєР°Р»СЊРЅР°СЏ Ollama Рё Р±РµСЃРїР»Р°С‚РЅС‹Р№ РѕР±Р»Р°С‡РЅС‹Р№ СЂРµР·РµСЂРІ
+    # ------------------------------------------------------------------
     def _log(self, where, model, error):
         self.last_error = str(error)[:200]
         try:
             print("[katya:%s:%s] %s" % (where, model, self.last_error))
         except Exception:
             pass
-
-    def _read_local_server_url(self):
-        try:
-            path = os.path.join(_base_dir(), "server_url.txt")
-            with open(path, "r", encoding="utf-8") as handle:
-                url = (handle.read() or "").strip()
-            if (
-                url.startswith("http")
-                and "." in url
-                and " " not in url
-                and "\n" not in url
-            ):
-                return url.rstrip("/")
-        except Exception:
-            pass
-        return ""
-
-    def _fetch_remote_server_url(self):
-        if requests is None:
-            return ""
-        for source in REMOTE_SERVER_URL_SOURCES:
-            try:
-                response = requests.get(source, timeout=3)
-            except Exception:
-                continue
-            if not response.ok:
-                continue
-            url = (response.text or "").strip()
-            if (
-                url.startswith("http")
-                and "." in url
-                and " " not in url
-                and "\n" not in url
-            ):
-                return url.rstrip("/")
-        return ""
-
-    def _ensure_server_url(self):
-        if self.server_url:
-            return self.server_url
-        if not self._server_url_resolved:
-            self._server_url_resolved = True
-            self.server_url = (
-                self._read_local_server_url()
-                or self._fetch_remote_server_url()
-                or DEFAULT_SERVER_URL
-            )
-        return self.server_url
-
-    def verify_license(self, key):
-        """Проверяет ключ на сервере и привязывает его к HWID этого ПК."""
-        key = (key or "").strip().upper()
-        local_expiry = _local_expiry(key)
-        result = {
-            "ok": False,
-            "error": "",
-            "rejected": False,
-            "offline": False,
-            "expiry": None,
-            "hwid": self.hwid,
-        }
-        if not key:
-            result["error"] = "Введите ключ активации."
-            return result
-        if requests is None:
-            if local_expiry is not None:
-                self.set_pro(True, key)
-                result.update(ok=True, offline=True, expiry=local_expiry)
-            else:
-                result["error"] = "Неверный или истёкший ключ."
-            return result
-
-        server_url = self._ensure_server_url()
-        try:
-            response = requests.post(
-                server_url + "/verify",
-                json={"license_key": key, "hwid": self.hwid},
-                timeout=(5, 25),
-            )
-        except Exception as error:
-            self._log("verify", server_url, error)
-            if local_expiry is not None:
-                self.set_pro(True, key)
-                result.update(
-                    ok=True,
-                    offline=True,
-                    expiry=local_expiry,
-                    error="Сервер недоступен, ключ проверен локально.",
-                )
-            else:
-                result["error"] = (
-                    "Сервер недоступен. Проверьте интернет и повторите."
-                )
-            return result
-
-        if response.status_code == 403:
-            detail = "Ключ уже активирован на другом ПК."
-            try:
-                detail = response.json().get("detail") or detail
-            except Exception:
-                pass
-            self.set_pro(False, "")
-            result.update(rejected=True, error=str(detail))
-            return result
-        if not response.ok:
-            result["error"] = (
-                "Сервер проверки вернул ошибку %s." % response.status_code
-            )
-            return result
-
-        try:
-            data = response.json()
-        except Exception:
-            data = {}
-        expiry = _parse_expiry(data.get("expiry")) or local_expiry
-        if expiry is None:
-            self.set_pro(False, "")
-            result["error"] = "Сервер не подтвердил срок действия ключа."
-            return result
-        self.set_pro(True, key)
-        result.update(ok=True, expiry=expiry)
-        return result
-
-    def _ask_server(self, prompt, image_path=None):
-        if not self.is_pro or not self.license_key:
-            return None
-        if requests is None:
-            return None
-        server_url = self._ensure_server_url()
-        if not server_url:
-            return None
-        payload = {
-            "license_key": self.license_key,
-            "prompt": prompt,
-            "image_base64": None,
-            "hwid": self.hwid,
-        }
-        if image_path and os.path.exists(image_path):
-            try:
-                with open(image_path, "rb") as handle:
-                    payload["image_base64"] = base64.b64encode(
-                        handle.read()
-                    ).decode("ascii")
-            except Exception as error:
-                self._log("сервер:картинка", "base64", error)
-                payload["image_base64"] = None
-        self.server_rejected = False
-        try:
-            response = requests.post(
-                server_url + "/ask",
-                json=payload,
-                timeout=(5, 90),
-            )
-        except Exception as error:
-            self._log("сервер", server_url, error)
-            return None
-        if response.status_code == 403:
-            detail = "ключ отклонён"
-            try:
-                detail = response.json().get("detail") or detail
-            except Exception:
-                pass
-            self.server_rejected = True
-            self._log("сервер", server_url, "403: %s" % detail)
-            return None
-        if not response.ok:
-            self._log("сервер", server_url, "%s" % response.status_code)
-            return None
-        try:
-            data = response.json()
-        except Exception as error:
-            self._log("сервер", server_url, error)
-            return None
-        text = self._clean_reply(data.get("answer"))
-        return text or None
 
     def _clean_reply(self, text):
         text = (text or "").strip()
@@ -358,17 +486,24 @@ class AiBrain:
     def _ask_ollama(self, prompt, image_path=None):
         if ollama is None:
             return None
+        has_image = bool(image_path and os.path.exists(image_path))
+        if not self._models_resolved:
+            self._resolve_models()
+        model = self.vision_model if has_image else (self.text_model or self.model_name)
         messages = [
             {"role": "system", "content": KATYA_STYLE},
             {"role": "user", "content": prompt},
         ]
-        if image_path and os.path.exists(image_path):
+        if has_image:
             messages[1]["images"] = [image_path]
-        options = {"temperature": 0.4, "num_predict": 900}
+        options = {
+            "temperature": 0.4,
+            "num_predict": 180 if has_image else 350,
+        }
         try:
             try:
                 response = ollama.chat(
-                    model=self.model_name,
+                    model=model,
                     messages=messages,
                     think=False,
                     options=options,
@@ -376,7 +511,7 @@ class AiBrain:
                 )
             except TypeError:
                 response = ollama.chat(
-                    model=self.model_name,
+                    model=model,
                     messages=messages,
                     options=options,
                     keep_alive="30m",
@@ -386,11 +521,11 @@ class AiBrain:
             text = self._clean_reply(raw)
             return text or None
         except Exception as error:
-            self._log("ollama", self.model_name, error)
+            self._log("ollama", model, error)
             return None
 
     def _ask_free_cloud(self, prompt):
-        """Бесплатный облачный резерв, если локальная Ollama не ответила."""
+        """Р‘РµСЃРїР»Р°С‚РЅС‹Р№ РѕР±Р»Р°С‡РЅС‹Р№ СЂРµР·РµСЂРІ, РµСЃР»Рё Р»РѕРєР°Р»СЊРЅР°СЏ Ollama РЅРµ РѕС‚РІРµС‚РёР»Р°."""
         if requests is None:
             return None
         try:
@@ -422,22 +557,26 @@ class AiBrain:
             return None
 
     def ask(self, prompt, image_path=None):
-        # Жёсткое разделение режимов:
-        #  - Pro   -> только облачный сервер Кати (без локальной Ollama);
-        #  - Free  -> только локальная Ollama и бесплатный облачный резерв.
+        # Pro   -> РїСЂСЏРјРѕР№ GigaChat API (GigaChat-2 / GigaChat-2-Pro).
+        # Free  -> Р»РѕРєР°Р»СЊРЅР°СЏ Ollama Рё Р±РµСЃРїР»Р°С‚РЅС‹Р№ РѕР±Р»Р°С‡РЅС‹Р№ СЂРµР·РµСЂРІ.
         if self.is_pro:
-            answer = self._ask_server(prompt, image_path=image_path)
+            answer = self._ask_gigachat(prompt, image_path=image_path)
             if answer:
                 return answer
-            if self.server_rejected:
-                return (
-                    "Pro-ключ отклонён сервером: %s"
-                    % (self.last_error or "ключ привязан к другому ПК")
-                )
+            reason = (self.last_error or "РЅРµС‚ СЃРІСЏР·Рё")[:90]
+            # РќРµ РѕСЃС‚Р°РІР»СЏРµРј РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ Р±РµР· РѕС‚РІРµС‚Р°, РµСЃР»Рё GigaChat РЅРµРґРѕСЃС‚СѓРїРµРЅ.
+            answer = self._ask_ollama(prompt, image_path=image_path)
+            if answer:
+                return answer
+            if not image_path:
+                answer = self._ask_free_cloud(prompt)
+                if answer:
+                    return answer
             return (
-                "Не получилось получить ответ от Pro-сервера. "
-                "Проверь интернет или связь с сервером Кати."
+                "РќРµ РїРѕР»СѓС‡РёР»РѕСЃСЊ РїРѕР»СѓС‡РёС‚СЊ РѕС‚РІРµС‚ РѕС‚ GigaChat (%s). "
+                "РџСЂРѕРІРµСЂСЊ РёРЅС‚РµСЂРЅРµС‚ Рё РїСЂР°РІРёР»СЊРЅРѕСЃС‚СЊ Pro-РєР»СЋС‡Р°." % reason
             )
+
         answer = self._ask_ollama(prompt, image_path=image_path)
         if answer:
             return answer
@@ -446,61 +585,65 @@ class AiBrain:
             if answer:
                 return answer
         return (
-            "Локальная модель не ответила. Проверь, запущен ли Ollama."
+            "Р›РѕРєР°Р»СЊРЅР°СЏ РјРѕРґРµР»СЊ РЅРµ РѕС‚РІРµС‚РёР»Р°. РџСЂРѕРІРµСЂСЊ, Р·Р°РїСѓС‰РµРЅ Р»Рё Ollama."
         )
 
     def check_fight(self, image_path):
         prompt = (
-            "Ты игровой штурман Кати. "
-            "Текущая игра: %s. "
-            "Посмотри на скриншот и помоги игроку. "
-            "Если на экране бой, опасность, враги, таймер или нужно срочно "
-            "действовать - ответь коротко и начни ответ со слова ПАУЗА. "
-            "Если по скриншоту нельзя понять, что это за игра, или игра "
-            "не распознана - ответь ровно: СПРОСИ_ИГРУ. "
-            "Если это спокойная сцена и подсказка не нужна - ответь одной "
-            "короткой фразой, что сейчас можно делать. "
-            "Отвечай по-русски, живо и коротко (1-2 предложения)."
+            "РўС‹ РёРіСЂРѕРІРѕР№ С€С‚СѓСЂРјР°РЅ РљР°С‚Рё. "
+            "РўРµРєСѓС‰Р°СЏ РёРіСЂР°: %s. "
+            "РџРѕСЃРјРѕС‚СЂРё РЅР° СЃРєСЂРёРЅС€РѕС‚ Рё РїРѕРјРѕРіРё РёРіСЂРѕРєСѓ. "
+            "Р•СЃР»Рё РЅР° СЌРєСЂР°РЅРµ Р±РѕР№, РѕРїР°СЃРЅРѕСЃС‚СЊ, РІСЂР°РіРё, С‚Р°Р№РјРµСЂ РёР»Рё РЅСѓР¶РЅРѕ СЃСЂРѕС‡РЅРѕ "
+            "РґРµР№СЃС‚РІРѕРІР°С‚СЊ - РѕС‚РІРµС‚СЊ РєРѕСЂРѕС‚РєРѕ Рё РЅР°С‡РЅРё РѕС‚РІРµС‚ СЃРѕ СЃР»РѕРІР° РџРђРЈР—Рђ. "
+            "Р•СЃР»Рё РїРѕ СЃРєСЂРёРЅС€РѕС‚Сѓ РЅРµР»СЊР·СЏ РїРѕРЅСЏС‚СЊ, С‡С‚Рѕ СЌС‚Рѕ Р·Р° РёРіСЂР°, РёР»Рё РёРіСЂР° "
+            "РЅРµ СЂР°СЃРїРѕР·РЅР°РЅР° - РѕС‚РІРµС‚СЊ СЂРѕРІРЅРѕ: РЎРџР РћРЎР_РР“Р РЈ. "
+            "Р•СЃР»Рё СЌС‚Рѕ СЃРїРѕРєРѕР№РЅР°СЏ СЃС†РµРЅР° Рё РїРѕРґСЃРєР°Р·РєР° РЅРµ РЅСѓР¶РЅР° - РѕС‚РІРµС‚СЊ РѕРґРЅРѕР№ "
+            "РєРѕСЂРѕС‚РєРѕР№ С„СЂР°Р·РѕР№, С‡С‚Рѕ СЃРµР№С‡Р°СЃ РјРѕР¶РЅРѕ РґРµР»Р°С‚СЊ. "
+            "РћС‚РІРµС‡Р°Р№ РїРѕ-СЂСѓСЃСЃРєРё, Р¶РёРІРѕ Рё РєРѕСЂРѕС‚РєРѕ (1-2 РїСЂРµРґР»РѕР¶РµРЅРёСЏ)."
         ) % self.current_game
 
         answer = self.ask(prompt, image_path=image_path)
         clean = (answer or "").strip()
         upper = clean.upper()
-        if upper.startswith("СПРОСИ_ИГРУ"):
-            return "СПРОСИ_ИГРУ"
+        if upper.startswith("РЎРџР РћРЎР_РР“Р РЈ"):
+            return "РЎРџР РћРЎР_РР“Р РЈ"
         return clean
 
     def chat_only(self, user_text):
-        prompt = "Запрос пользователя: %s" % user_text
+        prompt = "Р—Р°РїСЂРѕСЃ РїРѕР»СЊР·РѕРІР°С‚РµР»СЏ: %s" % user_text
         return self.ask(prompt)
 
     def decide_action(self, user_text, apps_list):
         prompt = (
-            "Список программ: %s. "
-            "Запрос: '%s'. "
-            "Если пользователь просит открыть программу из списка, "
-            "ответь только точным именем из списка. "
-            "Иначе ответь: CHAT"
+            "РЎРїРёСЃРѕРє РїСЂРѕРіСЂР°РјРј: %s. "
+            "Р—Р°РїСЂРѕСЃ: '%s'. "
+            "Р•СЃР»Рё РїРѕР»СЊР·РѕРІР°С‚РµР»СЊ РїСЂРѕСЃРёС‚ РѕС‚РєСЂС‹С‚СЊ РїСЂРѕРіСЂР°РјРјСѓ РёР· СЃРїРёСЃРєР°, "
+            "РѕС‚РІРµС‚СЊ С‚РѕР»СЊРєРѕ С‚РѕС‡РЅС‹Рј РёРјРµРЅРµРј РёР· СЃРїРёСЃРєР°. "
+            "РРЅР°С‡Рµ РѕС‚РІРµС‚СЊ: CHAT"
         ) % (apps_list, user_text)
         answer = self.ask(prompt).strip()
         return answer
 
     def warm_up(self):
-        if self.is_pro and self.license_key:
-            if requests is None:
+        if self.is_pro:
+            if GigaChat is None or not self._gigachat_credentials:
                 return False
             try:
-                response = requests.get(
-                    self._ensure_server_url() + "/", timeout=(3, 8)
-                )
-                return bool(response.ok)
-            except Exception:
+                client = self._gigachat_client(GIGACHAT_MODEL)
+                get_token = getattr(client, "get_token", None)
+                if callable(get_token):
+                    get_token()
+                return True
+            except Exception as error:
+                self._log("gigachat:warm_up", GIGACHAT_MODEL, error)
                 return False
+
         if ollama is None:
             return False
+        self._resolve_models()
         try:
             ollama.chat(
-                model=self.model_name,
+                model=self.text_model or self.model_name,
                 messages=[{"role": "user", "content": "ok"}],
                 think=False,
                 options={"num_predict": 1, "temperature": 0.0},

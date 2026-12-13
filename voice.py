@@ -1,12 +1,12 @@
-# -*- coding: cp1251 -*-
-"""Голос Кати 3.0.
+# -*- coding: utf-8 -*-
+"""Р“РѕР»РѕСЃ РљР°С‚Рё 3.0.
 
-VoiceMouth — живой нейронный голос ru-RU-SvetlanaNeural через edge-tts.
-Если сети нет или синтез не удался, включается системный pyttsx3.
+VoiceMouth вЂ” Р¶РёРІРѕР№ РЅРµР№СЂРѕРЅРЅС‹Р№ РіРѕР»РѕСЃ ru-RU-SvetlanaNeural С‡РµСЂРµР· edge-tts.
+Р•СЃР»Рё СЃРµС‚Рё РЅРµС‚ РёР»Рё СЃРёРЅС‚РµР· РЅРµ СѓРґР°Р»СЃСЏ, РІРєР»СЋС‡Р°РµС‚СЃСЏ СЃРёСЃС‚РµРјРЅС‹Р№ pyttsx3.
 
-VoiceEar — офлайн-слух на компактной модели Vosk (русский язык).
-Модель ищется рядом с программой, в общей папке или скачивается один раз.
-Микрофон автоматически ставится на паузу, пока Катя говорит.
+VoiceEar вЂ” РѕС„Р»Р°Р№РЅ-СЃР»СѓС… РЅР° РєРѕРјРїР°РєС‚РЅРѕР№ РјРѕРґРµР»Рё Vosk (СЂСѓСЃСЃРєРёР№ СЏР·С‹Рє).
+РњРѕРґРµР»СЊ РёС‰РµС‚СЃСЏ СЂСЏРґРѕРј СЃ РїСЂРѕРіСЂР°РјРјРѕР№, РІ РѕР±С‰РµР№ РїР°РїРєРµ РёР»Рё СЃРєР°С‡РёРІР°РµС‚СЃСЏ РѕРґРёРЅ СЂР°Р·.
+РњРёРєСЂРѕС„РѕРЅ Р°РІС‚РѕРјР°С‚РёС‡РµСЃРєРё СЃС‚Р°РІРёС‚СЃСЏ РЅР° РїР°СѓР·Сѓ, РїРѕРєР° РљР°С‚СЏ РіРѕРІРѕСЂРёС‚.
 """
 import asyncio
 import ctypes
@@ -53,8 +53,8 @@ VOICE_NAME = "ru-RU-SvetlanaNeural"
 VOICE_RATE = "+12%"
 
 VOSK_MODEL_NAME = "vosk-model-small-ru-0.22"
-# Словарь для мгновенного узнавания имени без интернета.
-NAME_VARIANTS = ["катя", "катюша", "катенька", "катерина", "кать", "[unk]"]
+# РЎР»РѕРІР°СЂСЊ РґР»СЏ РјРіРЅРѕРІРµРЅРЅРѕРіРѕ СѓР·РЅР°РІР°РЅРёСЏ РёРјРµРЅРё Р±РµР· РёРЅС‚РµСЂРЅРµС‚Р°.
+NAME_VARIANTS = ["РєР°С‚СЏ", "РєР°С‚СЋС€Р°", "РєР°С‚РµРЅСЊРєР°", "РєР°С‚РµСЂРёРЅР°", "РєР°С‚СЊ", "[unk]"]
 NAME_GRAMMAR = json.dumps(NAME_VARIANTS, ensure_ascii=False)
 
 MODEL_SOURCES = (
@@ -66,7 +66,7 @@ MODEL_SOURCES = (
 )
 
 SAMPLE_RATE = 16000
-CHUNK_FRAMES = 4000  # 0.25 секунды
+CHUNK_FRAMES = 4000  # 0.25 СЃРµРєСѓРЅРґС‹
 
 
 def _base_dir():
@@ -91,10 +91,10 @@ def _debug(message):
 
 
 def _writable_models_root():
-    """Возвращает ASCII-папку для модели.
+    """Р’РѕР·РІСЂР°С‰Р°РµС‚ ASCII-РїР°РїРєСѓ РґР»СЏ РјРѕРґРµР»Рё.
 
-    Vosk в Windows не умеет открывать путь с кириллицей, поэтому
-    сначала пробуем общие папки C:\\Users\\Public и C:\\ProgramData.
+    Vosk РІ Windows РЅРµ СѓРјРµРµС‚ РѕС‚РєСЂС‹РІР°С‚СЊ РїСѓС‚СЊ СЃ РєРёСЂРёР»Р»РёС†РµР№, РїРѕСЌС‚РѕРјСѓ
+    СЃРЅР°С‡Р°Р»Р° РїСЂРѕР±СѓРµРј РѕР±С‰РёРµ РїР°РїРєРё C:\\Users\\Public Рё C:\\ProgramData.
     """
     candidates = [
         os.path.join(
@@ -221,7 +221,7 @@ def _install_zip(zip_path, root):
         with zipfile.ZipFile(zip_path) as archive:
             archive.extractall(root)
         if not _model_ok(target):
-            # Иногда архив содержит вложенную папку с другим именем.
+            # РРЅРѕРіРґР° Р°СЂС…РёРІ СЃРѕРґРµСЂР¶РёС‚ РІР»РѕР¶РµРЅРЅСѓСЋ РїР°РїРєСѓ СЃ РґСЂСѓРіРёРј РёРјРµРЅРµРј.
             for name in os.listdir(root):
                 candidate = os.path.join(root, name)
                 if os.path.isdir(candidate) and _model_ok(candidate):
@@ -237,7 +237,7 @@ def _install_zip(zip_path, root):
 
 
 def ensure_vosk_model():
-    """Возвращает путь к модели или None. Может скачать её один раз."""
+    """Р’РѕР·РІСЂР°С‰Р°РµС‚ РїСѓС‚СЊ Рє РјРѕРґРµР»Рё РёР»Рё None. РњРѕР¶РµС‚ СЃРєР°С‡Р°С‚СЊ РµС‘ РѕРґРёРЅ СЂР°Р·."""
     root = _writable_models_root()
     target = os.path.join(root, VOSK_MODEL_NAME)
 
@@ -246,7 +246,7 @@ def ensure_vosk_model():
             continue
         if os.path.normcase(candidate) == os.path.normcase(target):
             return candidate
-        # Копируем в ASCII-папку, иначе Vosk не откроет путь с кириллицей.
+        # РљРѕРїРёСЂСѓРµРј РІ ASCII-РїР°РїРєСѓ, РёРЅР°С‡Рµ Vosk РЅРµ РѕС‚РєСЂРѕРµС‚ РїСѓС‚СЊ СЃ РєРёСЂРёР»Р»РёС†РµР№.
         try:
             if os.path.isdir(target):
                 shutil.rmtree(target, ignore_errors=True)
@@ -287,7 +287,7 @@ def _clean_for_speech(text):
     if not text:
         return ""
     text = re.sub(r"```.*?```", " ", text, flags=re.S)
-    text = re.sub(r"https?://\S+", "ссылка", text)
+    text = re.sub(r"https?://\S+", "СЃСЃС‹Р»РєР°", text)
     text = re.sub(r"[*_`#>|]+", " ", text)
     text = re.sub(r"\s+", " ", text).strip()
     if len(text) > 1000:
@@ -296,7 +296,7 @@ def _clean_for_speech(text):
 
 
 def _play_mp3(path):
-    """Проигрывает MP3 через winmm и ждёт окончания."""
+    """РџСЂРѕРёРіСЂС‹РІР°РµС‚ MP3 С‡РµСЂРµР· winmm Рё Р¶РґС‘С‚ РѕРєРѕРЅС‡Р°РЅРёСЏ."""
     try:
         winmm = ctypes.WinDLL("winmm", use_last_error=True)
         mci = winmm.mciSendStringW
@@ -485,7 +485,7 @@ class VoiceEar:
                         if self._open_stream():
                             _debug("vosk ready: %s" % path)
                         else:
-                            _debug("vosk model loaded, но микрофон не открылся")
+                            _debug("vosk model loaded, РЅРѕ РјРёРєСЂРѕС„РѕРЅ РЅРµ РѕС‚РєСЂС‹Р»СЃСЏ")
                     except Exception as error:
                         self.last_error = "vosk: %s" % error
                         _debug("vosk load failed: %s" % error)
@@ -560,7 +560,7 @@ class VoiceEar:
         return self._listen_sr(seconds)
 
     def listen_for_name(self, seconds=2, phrase_time_limit=6):
-        """Быстрое ожидание имени «Катя» по словарю Vosk."""
+        """Р‘С‹СЃС‚СЂРѕРµ РѕР¶РёРґР°РЅРёРµ РёРјРµРЅРё В«РљР°С‚СЏВ» РїРѕ СЃР»РѕРІР°СЂСЋ Vosk."""
         if self._model is not None:
             return self._recognize_vosk(
                 seconds,
@@ -616,7 +616,7 @@ class VoiceEar:
                     time.sleep(0.03)
                     continue
 
-                # Отсекаем тишину, чтобы Vosk не выдумывал слова из шума.
+                # РћС‚СЃРµРєР°РµРј С‚РёС€РёРЅСѓ, С‡С‚РѕР±С‹ Vosk РЅРµ РІС‹РґСѓРјС‹РІР°Р» СЃР»РѕРІР° РёР· С€СѓРјР°.
                 if _rms(chunk) > 180 and speech_started is None:
                     speech_started = time.time()
 
@@ -646,8 +646,8 @@ class VoiceEar:
                         _debug("name detected: %s" % found)
 
                 if stop_on_name and name_hit is not None:
-                    # Даём долю секунды, чтобы полный распознаватель
-                    # успел захватить команду, сказанную вместе с именем.
+                    # Р”Р°С‘Рј РґРѕР»СЋ СЃРµРєСѓРЅРґС‹, С‡С‚РѕР±С‹ РїРѕР»РЅС‹Р№ СЂР°СЃРїРѕР·РЅР°РІР°С‚РµР»СЊ
+                    # СѓСЃРїРµР» Р·Р°С…РІР°С‚РёС‚СЊ РєРѕРјР°РЅРґСѓ, СЃРєР°Р·Р°РЅРЅСѓСЋ РІРјРµСЃС‚Рµ СЃ РёРјРµРЅРµРј.
                     if full_text:
                         return full_text
                     if time.time() - name_hit_at >= 0.25:
@@ -726,8 +726,8 @@ def _json_partial(raw):
 
 
 def _name_word(text):
-    for word in (text or "").lower().replace("ё", "е").split():
+    for word in (text or "").lower().replace("С‘", "Рµ").split():
         word = word.strip(".,!?;:-")
-        if word in ("катя", "катюша", "катенька", "катерина", "кать"):
+        if word in ("РєР°С‚СЏ", "РєР°С‚СЋС€Р°", "РєР°С‚РµРЅСЊРєР°", "РєР°С‚РµСЂРёРЅР°", "РєР°С‚СЊ"):
             return word
     return ""

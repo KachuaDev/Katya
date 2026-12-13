@@ -652,6 +652,11 @@ def support_admin_reply(request: AdminReplyRequest):
     return {"ok": True}
 
 
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "katya-proxy"}
+
+
 @app.get("/")
 def root():
     return {"status": "ok", "service": "katya-proxy"}

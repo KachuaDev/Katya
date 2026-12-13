@@ -1,12 +1,12 @@
-# -*- coding: cp1251 -*-
+# -*- coding: utf-8 -*-
 import os
 import sys
 
 
-# Тройная защита: никогда не запускаем ярлыки самой «Кати»
+# РўСЂРѕР№РЅР°СЏ Р·Р°С‰РёС‚Р°: РЅРёРєРѕРіРґР° РЅРµ Р·Р°РїСѓСЃРєР°РµРј СЏСЂР»С‹РєРё СЃР°РјРѕР№ В«РљР°С‚РёВ»
 _SELF_NAME_BLACKLIST = {
     "katya",
-    "катя",
+    "РєР°С‚СЏ",
     "katya ai",
     "pythonapplication1",
     "katya 2.12",
@@ -14,10 +14,10 @@ _SELF_NAME_BLACKLIST = {
     "katya 2.14",
     "katya 2.15",
     "katya 3.0",
-    "катя 3.0",
+    "РєР°С‚СЏ 3.0",
 }
 
-_SELF_NAME_MARKERS = ("katya", "катя", "pythonapplication1")
+_SELF_NAME_MARKERS = ("katya", "РєР°С‚СЏ", "pythonapplication1")
 
 
 class AppLauncher:
@@ -54,10 +54,10 @@ class AppLauncher:
 
     def _is_self_target(self, name, path):
         """
-        Тройная защита от запуска дубликата «Кати»:
-          1) точное имя ярлыка из чёрного списка;
-          2) имя содержит маркер «katya» / «катя» / «pythonapplication1»;
-          3) путь совпадает с sys.executable (в frozen-режиме).
+        РўСЂРѕР№РЅР°СЏ Р·Р°С‰РёС‚Р° РѕС‚ Р·Р°РїСѓСЃРєР° РґСѓР±Р»РёРєР°С‚Р° В«РљР°С‚РёВ»:
+          1) С‚РѕС‡РЅРѕРµ РёРјСЏ СЏСЂР»С‹РєР° РёР· С‡С‘СЂРЅРѕРіРѕ СЃРїРёСЃРєР°;
+          2) РёРјСЏ СЃРѕРґРµСЂР¶РёС‚ РјР°СЂРєРµСЂ В«katyaВ» / В«РєР°С‚СЏВ» / В«pythonapplication1В»;
+          3) РїСѓС‚СЊ СЃРѕРІРїР°РґР°РµС‚ СЃ sys.executable (РІ frozen-СЂРµР¶РёРјРµ).
         """
         if name in _SELF_NAME_BLACKLIST:
             return True
@@ -92,7 +92,7 @@ class AppLauncher:
                         continue
                     if name not in self.found_apps:
                         self.found_apps[name] = path
-        print("Найдено программ:", len(self.found_apps))
+        print("РќР°Р№РґРµРЅРѕ РїСЂРѕРіСЂР°РјРј:", len(self.found_apps))
         return self.found_apps
 
     def _normalize(self, text):

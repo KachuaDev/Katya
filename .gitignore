@@ -4,6 +4,7 @@ activated_keys.json
 eula_accepted.flag
 license.key
 generate_keys.py
+encrypt_key.py
 keys_for_lavatop.txt
 keys_*.txt
 keys_1m.txt
