@@ -245,15 +245,20 @@ def _speech_worker():
             return
         text = item
         done = None
+        quality = False
         if isinstance(item, tuple):
-            text, done = item
+            text = item[0]
+            if len(item) > 1:
+                done = item[1]
+            if len(item) > 2:
+                quality = bool(item[2])
         try:
             _speaking.set()
             try:
                 ear.pause()
             except Exception:
                 pass
-            mouth.say(text)
+            mouth.say(text, quality=quality)
         except Exception:
             pass
         finally:
@@ -1578,13 +1583,13 @@ def add_message(sender, text):
     ui_queue.put(("chat", sender, text))
 
 
-def say_text(text, wait=False):
+def say_text(text, wait=False, quality=False):
     if not wait:
-        ui_queue.put(("say", text))
+        ui_queue.put(("say", text, quality))
         return
     done = threading.Event()
-    speech_queue.put((text, done))
-    done.wait(timeout=30)
+    speech_queue.put((text, done, quality))
+    done.wait(timeout=60)
 
 
 def update_music_ui():
@@ -2435,6 +2440,47 @@ music_stop_button = make_button(
 )
 music_stop_button.pack(side="right")
 
+# --- Рекламная демо-фраза для записи Shorts ---
+AD_DEMO_TEXT = (
+    "Привет! Я Катя — голосовой помощник на компьютере. "
+    "Открываю программы, включаю музыку и вижу экран. "
+    "Просто скажи — и я всё сделаю. Катя 3.0."
+)
+
+
+def play_ad_demo():
+    say_text(AD_DEMO_TEXT, quality=True)
+    add_message("Реклама", "Демо-фраза озвучивается. Нажми кнопку ещё раз, чтобы повторить.")
+
+
+ad_card = tkinter.Frame(window, bg=BG)
+ad_card.pack(fill="x", padx=18, pady=(0, 10))
+
+ad_button = make_button(
+    ad_card,
+    "Озвучить рекламу (Shorts)",
+    play_ad_demo,
+    PINK,
+    DARK_TEXT,
+    PINK_HOVER,
+    font=(FONT, 10, "bold"),
+    padx=14,
+    pady=11,
+)
+ad_button.pack(fill="x")
+
+ad_hint = tkinter.Label(
+    ad_card,
+    text="живой голос Светланы · нажми ещё раз, чтобы повторить",
+    bg=BG,
+    fg=MUTED,
+    font=(FONT, 8),
+)
+ad_hint.pack(anchor="center", pady=(5, 0))
+
+# Готовим рекламную фразу заранее, чтобы запись Shorts шла без задержек.
+mouth.precache(AD_DEMO_TEXT)
+
 # --- Нижние кнопки ---
 bottom_card = tkinter.Frame(window, bg=BG)
 bottom_card.pack(fill="x", padx=18, pady=(0, 12))
@@ -2524,7 +2570,8 @@ def _ui_pump():
             if kind == "chat":
                 _add_message_ui(item[1], item[2])
             elif kind == "say":
-                speech_queue.put(item[1])
+                quality = bool(item[2]) if len(item) > 2 else False
+                speech_queue.put((item[1], None, quality))
             elif kind == "voice":
                 process_command(item[1], from_voice=True)
             elif kind == "music_ui":

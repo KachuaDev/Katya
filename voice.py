@@ -10,6 +10,7 @@ VoiceEar — офлайн-слух на компактной модели Vosk (
 """
 import asyncio
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -50,7 +51,16 @@ except Exception:
 
 
 VOICE_NAME = "ru-RU-SvetlanaNeural"
-VOICE_RATE = "+12%"
+VOICE_RATE = "+5%"
+VOICE_RETRY_RATES = ("+5%", "+0%")
+GOOGLE_TTS_URL = "https://translate.google.com/translate_tts"
+GOOGLE_TTS_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/120.0 Safari/537.36"
+    )
+}
 
 VOSK_MODEL_NAME = "vosk-model-small-ru-0.22"
 # Словарь для мгновенного узнавания имени без интернета.
@@ -338,50 +348,246 @@ class VoiceMouth:
         self._engine = None
         self._engine_failed = False
         self.last_error = ""
+        self._cache_dir = os.path.join(
+            tempfile.gettempdir(), "Katya", "voice_cache"
+        )
+        # Если edge-tts не отдал аудио, не ждём его снова 3 минуты,
+        # чтобы рекламная фраза повторялась мгновенно через Google TTS.
+        self._edge_block_until = 0.0
+        self._precaching = False
+        try:
+            os.makedirs(self._cache_dir, exist_ok=True)
+        except Exception:
+            self._cache_dir = tempfile.gettempdir()
 
-    def say(self, text):
+    def say(self, text, quality=False):
         text = _clean_for_speech(text)
         if not text:
             return
         with self._lock:
-            if self._say_neural(text):
-                return
+            # Обычный диалог: сначала быстрый и стабильный Google TTS.
+            # Рекламная фраза: сначала более живой нейроголос Светланы.
+            if quality:
+                if self._say_neural(text, timeout=12.0):
+                    return
+                if self._say_google(text):
+                    return
+            else:
+                if self._say_google(text):
+                    return
+                if self._say_neural(text, timeout=20.0):
+                    return
             self._say_system(text)
 
-    def _say_neural(self, text):
+    def _cache_path(self, kind, text):
+        digest = hashlib.sha1(
+            ("%s|%s" % (kind, text)).encode("utf-8")
+        ).hexdigest()[:20]
+        return os.path.join(self._cache_dir, "%s_%s.mp3" % (kind, digest))
+
+    def _trim_cache(self):
+        try:
+            files = [
+                os.path.join(self._cache_dir, name)
+                for name in os.listdir(self._cache_dir)
+                if name.endswith(".mp3")
+            ]
+            if len(files) <= 80:
+                return
+            files.sort(key=os.path.getmtime)
+            for path in files[: len(files) - 60]:
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    def _ensure_edge_audio(self, text, timeout=30.0, allow_concurrent=False):
+        """Синтезирует фразу голосом Светланы и кладёт в кэш.
+
+        Возвращает путь к готовому mp3 или None. Если сервис не отдал
+        аудио, ставим паузу на 3 минуты, чтобы не тормозить повторы.
+        """
         try:
             import edge_tts
         except Exception as error:
             self.last_error = "edge_tts: %s" % error
-            return False
-        path = os.path.join(
-            tempfile.gettempdir(), "katya_tts_%s.mp3" % uuid.uuid4().hex
-        )
+            return None
 
-        async def synth():
-            communicate = edge_tts.Communicate(
-                text, VOICE_NAME, rate=VOICE_RATE
+        rates = VOICE_RETRY_RATES
+        for rate in rates:
+            path = self._cache_path(
+                "edge", "%s|%s|%s" % (text, VOICE_NAME, rate)
             )
-            await communicate.save(path)
+            if os.path.isfile(path) and os.path.getsize(path) > 500:
+                self._edge_block_until = 0.0
+                return path
 
-        try:
-            asyncio.run(asyncio.wait_for(synth(), timeout=25))
-            if not os.path.isfile(path) or os.path.getsize(path) < 500:
-                self.last_error = "edge_tts: empty audio"
-                return False
-            if _play_mp3(path):
-                return True
-            self.last_error = "edge_tts: playback failed"
-            return False
-        except Exception as error:
-            self.last_error = "edge_tts: %s" % error
-            _debug("tts failed: %s" % error)
-            return False
-        finally:
+        if time.time() < self._edge_block_until:
+            self.last_error = "edge_tts: temporarily skipped"
+            return None
+        # Фоновая подготовка уже идёт — не ждём её, играем Google.
+        if self._precaching and not allow_concurrent:
+            self.last_error = "edge_tts: preparing"
+            return None
+
+        for rate in rates:
+            path = self._cache_path(
+                "edge", "%s|%s|%s" % (text, VOICE_NAME, rate)
+            )
+            temp_path = "%s.%s.part" % (path, uuid.uuid4().hex[:8])
+
+            async def synth():
+                communicate = edge_tts.Communicate(
+                    text, VOICE_NAME, rate=rate
+                )
+                await communicate.save(temp_path)
+
             try:
-                os.remove(path)
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
+                asyncio.run(asyncio.wait_for(synth(), timeout=timeout))
+                if (
+                    not os.path.isfile(temp_path)
+                    or os.path.getsize(temp_path) < 500
+                ):
+                    self.last_error = "edge_tts: empty audio"
+                    continue
+                try:
+                    os.replace(temp_path, path)
+                except Exception:
+                    pass
+                self._edge_block_until = 0.0
+                self._trim_cache()
+                return path
+            except Exception as error:
+                self.last_error = "edge_tts: %s" % error
+                _debug("tts failed (%s): %s" % (rate, error))
+                try:
+                    os.remove(temp_path)
+                except Exception:
+                    pass
+        self._edge_block_until = time.time() + 180.0
+        return None
+
+    def _say_neural(self, text, timeout=30.0):
+        path = self._ensure_edge_audio(text, timeout=timeout)
+        if not path:
+            return False
+        if _play_mp3(path):
+            self._edge_block_until = 0.0
+            return True
+        self.last_error = "edge_tts: playback failed"
+        return False
+
+    def _google_chunks(self, text):
+        # Короткую фразу читаем одним куском без лишних пауз.
+        if len(text) <= 170:
+            return [text]
+        parts = re.split(r"(?<=[.!?;:])\s+", text)
+        chunks = []
+        for part in parts:
+            part = (part or "").strip()
+            while len(part) > 170:
+                cut = part.rfind(" ", 0, 170)
+                if cut <= 0:
+                    cut = 170
+                chunks.append(part[:cut].strip())
+                part = part[cut:].strip()
+            if part:
+                chunks.append(part)
+        return chunks or [text[:170]]
+
+    def _ensure_google_chunk(self, chunk):
+        """Возвращает путь к mp3 Google TTS для куска текста или None."""
+        if requests is None:
+            return None
+        path = self._cache_path("google", chunk)
+        if os.path.isfile(path) and os.path.getsize(path) > 500:
+            return path
+        try:
+            response = requests.get(
+                GOOGLE_TTS_URL,
+                params={
+                    "ie": "UTF-8",
+                    "client": "tw-ob",
+                    "tl": "ru",
+                    "q": chunk,
+                },
+                headers=GOOGLE_TTS_HEADERS,
+                timeout=(5, 20),
+            )
+        except Exception as error:
+            self.last_error = "google_tts: %s" % error
+            _debug("google tts failed: %s" % error)
+            return None
+        data = response.content or b""
+        audio_ok = (
+            response.ok
+            and len(data) > 800
+            and (
+                data[:3] == b"ID3"
+                or data[:2] in (b"\xff\xfb", b"\xff\xf3")
+                or "audio" in (response.headers.get("Content-Type") or "")
+            )
+        )
+        if not audio_ok:
+            self.last_error = "google_tts: bad response"
+            return None
+        temp_path = "%s.%s.part" % (path, uuid.uuid4().hex[:8])
+        try:
+            with open(temp_path, "wb") as handle:
+                handle.write(data)
+            os.replace(temp_path, path)
+        except Exception as error:
+            self.last_error = "google_tts: %s" % error
+            return None
+        return path
+
+    def _say_google(self, text):
+        if requests is None:
+            return False
+        played = False
+        for chunk in self._google_chunks(text):
+            path = self._ensure_google_chunk(chunk)
+            if not path:
+                return False
+            # Проигрываем файл ровно один раз: из кэша или после загрузки.
+            if not _play_mp3(path):
+                self.last_error = "google_tts: playback failed"
+                return False
+            played = True
+        if played:
+            self._trim_cache()
+        return played
+
+    def precache(self, text):
+        """Заранее готовит рекламную фразу, чтобы запись шла без задержек."""
+        text = _clean_for_speech(text)
+        if not text:
+            return
+
+        def worker():
+            try:
+                # Сначала быстрый Google TTS — им можно озвучить сразу.
+                with self._lock:
+                    for chunk in self._google_chunks(text):
+                        self._ensure_google_chunk(chunk)
+                # Затем пробуем живой нейроголос в фоне.
+                self._precaching = True
+                try:
+                    self._ensure_edge_audio(
+                        text, timeout=20.0, allow_concurrent=True
+                    )
+                finally:
+                    self._precaching = False
             except Exception:
-                pass
+                self._precaching = False
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _ensure_engine(self):
         if self._engine is not None or self._engine_failed:
