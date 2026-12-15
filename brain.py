@@ -266,18 +266,36 @@ class AiBrain:
                 if name in installed:
                     text = name
                     break
-        vision = self.vision_model
-        if vision not in installed:
+        if not text and installed:
+            # Берём первую доступную модель как текстовую.
+            text = sorted(installed)[0]
+
+        vision = ""
+        env_vision = (os.getenv("KATYA_VISION_MODEL") or "").strip()
+        if env_vision and env_vision in installed:
+            vision = env_vision
+        if not vision:
             for name in VISION_MODEL_CANDIDATES:
                 if name in installed:
                     vision = name
                     break
+        # Не используем чисто текстовую модель как vision.
+        if not vision:
+            # fallback: любая установленная модель с признаками vision
+            for name in installed:
+                low = name.lower()
+                if any(k in low for k in ("vl", "vision", "llava", "moondream", "minicpm-v")):
+                    vision = name
+                    break
+        if not vision:
+            vision = self.vision_model or FAST_VISION_MODEL
+
         need_pull = False
         with self._models_lock:
-            self.text_model = text
+            self.text_model = text or self.text_model
             self.vision_model = vision
             self._models_resolved = True
-            if allow_pull and not text and not self._autopull_started:
+            if allow_pull and not self.text_model and not self._autopull_started:
                 self._autopull_started = True
                 need_pull = True
         if need_pull:
