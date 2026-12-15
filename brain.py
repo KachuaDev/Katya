@@ -46,7 +46,7 @@ PRO_KEY_HASH_HEX = "825d2266f2bd035ce48ce3d6e86a059b4b2146037f2dc6ef3d43c0e8700c
 
 GIGACHAT_MODEL = "GigaChat-2"
 GIGACHAT_VISION_MODEL = "GigaChat-2-Pro"
-GIGACHAT_IMAGE_INTERVAL = 4.0
+GIGACHAT_IMAGE_INTERVAL = 1.2
 
 FREE_CLOUD_URL = "https://text.pollinations.ai/openai"
 KEY_SALT = "KATYA_SECRET_2026"
@@ -213,29 +213,47 @@ class AiBrain:
         self.image_interval = GIGACHAT_IMAGE_INTERVAL
 
         self.last_error = ""
+        self.history = []
+        self._history_lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Модели Ollama (Free-режим)
     # ------------------------------------------------------------------
     def _installed_models(self):
-        if ollama is None:
-            return set()
-        try:
-            data = ollama.list()
-        except Exception:
-            return set()
-        items = getattr(data, "models", None)
-        if items is None and isinstance(data, dict):
-            items = data.get("models", [])
-        names = set()
-        for item in items or []:
-            if isinstance(item, dict):
-                name = item.get("model") or item.get("name") or ""
-            else:
-                name = getattr(item, "model", "") or getattr(item, "name", "")
-            if name:
-                names.add(str(name))
-        return names
+        # 1) Через python-пакет ollama.
+        if ollama is not None:
+            try:
+                data = ollama.list()
+                items = getattr(data, "models", None)
+                if items is None and isinstance(data, dict):
+                    items = data.get("models", [])
+                names = set()
+                for item in items or []:
+                    if isinstance(item, dict):
+                        name = item.get("model") or item.get("name") or ""
+                    else:
+                        name = getattr(item, "model", "") or getattr(item, "name", "")
+                    if name:
+                        names.add(str(name))
+                if names:
+                    return names
+            except Exception:
+                pass
+        # 2) Прямой HTTP fallback (работает без python-пакета ollama).
+        if requests is not None:
+            try:
+                resp = requests.get("http://127.0.0.1:11434/api/tags", timeout=(2, 5))
+                if resp.ok:
+                    data = resp.json()
+                    names = set()
+                    for item in (data.get("models") or []):
+                        name = (item.get("model") or item.get("name") or "").strip()
+                        if name:
+                            names.add(name)
+                    return names
+            except Exception:
+                pass
+        return set()
 
     def _resolve_models(self, allow_pull=True):
         installed = self._installed_models()
@@ -273,8 +291,18 @@ class AiBrain:
             free = shutil.disk_usage(_base_dir()).free
             if free < 4 * 1024 ** 3:
                 return
-            ollama.pull(FAST_TEXT_MODEL)
-            self._resolve_models(allow_pull=False)
+            if ollama is not None:
+                ollama.pull(FAST_TEXT_MODEL)
+                self._resolve_models(allow_pull=False)
+                return
+            # HTTP fallback
+            if requests is not None:
+                requests.post(
+                    "http://127.0.0.1:11434/api/pull",
+                    json={"name": FAST_TEXT_MODEL, "stream": False},
+                    timeout=(5, 600),
+                )
+                self._resolve_models(allow_pull=False)
         except Exception as error:
             self._log("ollama:скачивание", FAST_TEXT_MODEL, error)
 
@@ -392,7 +420,7 @@ class AiBrain:
             self._giga_clients[model] = client
             return client
 
-    def _ask_gigachat(self, prompt, image_path=None):
+    def _ask_gigachat(self, prompt, image_path=None, history=None):
         if not self.is_pro:
             return None
         if GigaChat is None:
@@ -406,16 +434,16 @@ class AiBrain:
 
         has_image = bool(image_path and os.path.exists(image_path))
         model = GIGACHAT_VISION_MODEL if has_image else GIGACHAT_MODEL
-        messages = [
-            {"role": "system", "content": KATYA_STYLE},
-            {"role": "user", "content": prompt},
-        ]
+        messages = [{"role": "system", "content": KATYA_STYLE}]
+        if history and not has_image:
+            messages.extend(history[-6:])
+        messages.append({"role": "user", "content": prompt})
         try:
             client = self._gigachat_client(model)
             if has_image:
                 with open(image_path, "rb") as handle:
                     uploaded = client.upload_file(handle)
-                messages[1]["attachments"] = [uploaded.id_]
+                messages[-1]["attachments"] = [uploaded.id_]
             try:
                 result = client.chat(
                     {
@@ -483,60 +511,99 @@ class AiBrain:
             text = (text[:start] + text[close + 1:]).strip()
         return text.replace("</think>", "").strip()
 
-    def _ask_ollama(self, prompt, image_path=None):
-        if ollama is None:
-            return None
+    def _ask_ollama(self, prompt, image_path=None, history=None):
         has_image = bool(image_path and os.path.exists(image_path))
         if not self._models_resolved:
             self._resolve_models()
         model = self.vision_model if has_image else (self.text_model or self.model_name)
-        messages = [
-            {"role": "system", "content": KATYA_STYLE},
-            {"role": "user", "content": prompt},
-        ]
+        messages = [{"role": "system", "content": KATYA_STYLE}]
+        if history and not has_image:
+            messages.extend(history[-6:])
+        messages.append({"role": "user", "content": prompt})
         if has_image:
-            messages[1]["images"] = [image_path]
+            messages[-1]["images"] = [image_path]
         options = {
             "temperature": 0.4,
             "num_predict": 180 if has_image else 350,
         }
-        try:
+        # 1) Через python-пакет ollama (если есть).
+        if ollama is not None:
             try:
-                response = ollama.chat(
-                    model=model,
-                    messages=messages,
-                    think=False,
-                    options=options,
-                    keep_alive="30m",
-                )
-            except TypeError:
-                response = ollama.chat(
-                    model=model,
-                    messages=messages,
-                    options=options,
-                    keep_alive="30m",
-                )
-            reply = response["message"]
-            raw = (reply.get("content") or "").strip()
-            text = self._clean_reply(raw)
-            return text or None
-        except Exception as error:
-            self._log("ollama", model, error)
-            return None
+                try:
+                    response = ollama.chat(
+                        model=model,
+                        messages=messages,
+                        think=False,
+                        options=options,
+                        keep_alive="30m",
+                    )
+                except TypeError:
+                    response = ollama.chat(
+                        model=model,
+                        messages=messages,
+                        options=options,
+                        keep_alive="30m",
+                    )
+                reply = response["message"]
+                raw = (reply.get("content") or "").strip()
+                text = self._clean_reply(raw)
+                if text:
+                    return text
+            except Exception as error:
+                self._log("ollama", model, error)
 
-    def _ask_free_cloud(self, prompt):
+        # 2) Прямой HTTP fallback к локальному Ollama (без python-пакета).
+        if requests is None:
+            return None
+        try:
+            payload = {
+                "model": model,
+                "messages": messages,
+                "stream": False,
+                "options": options,
+                "keep_alive": "30m",
+            }
+            # Для vision через HTTP API ollama принимает images как base64.
+            if has_image:
+                import base64
+                with open(image_path, "rb") as img_f:
+                    b64 = base64.b64encode(img_f.read()).decode("ascii")
+                payload["messages"] = [
+                    {"role": "system", "content": KATYA_STYLE},
+                    {"role": "user", "content": prompt, "images": [b64]},
+                ]
+            resp = requests.post(
+                "http://127.0.0.1:11434/api/chat",
+                json=payload,
+                timeout=(5, 120),
+            )
+            if resp.ok:
+                data = resp.json()
+                raw = ((data.get("message") or {}).get("content") or "").strip()
+                text = self._clean_reply(raw)
+                if text:
+                    return text
+                self._log("ollama-http", model, "empty response")
+            else:
+                self._log("ollama-http", model, "HTTP %s" % resp.status_code)
+        except Exception as error:
+            self._log("ollama-http", model, error)
+        return None
+
+    def _ask_free_cloud(self, prompt, history=None):
         """Бесплатный облачный резерв, если локальная Ollama не ответила."""
         if requests is None:
             return None
+        messages = [{"role": "system", "content": KATYA_STYLE}]
+        if history:
+            messages.extend(history[-6:])
+        messages.append({"role": "user", "content": prompt})
         try:
             response = requests.post(
                 FREE_CLOUD_URL,
                 json={
                     "model": "openai",
-                    "messages": [
-                        {"role": "system", "content": KATYA_STYLE},
-                        {"role": "user", "content": prompt},
-                    ],
+                    "messages": messages,
                     "temperature": 0.5,
                 },
                 timeout=(5, 30),
@@ -556,62 +623,86 @@ class AiBrain:
             self._log("free-cloud", FREE_CLOUD_URL, error)
             return None
 
-    def ask(self, prompt, image_path=None):
+    def ask(self, prompt, image_path=None, use_history=False, user_text=None):
         # Pro   -> прямой GigaChat API (GigaChat-2 / GigaChat-2-Pro).
         # Free  -> локальная Ollama и бесплатный облачный резерв.
+        history = self._history_snapshot() if (use_history and not image_path) else None
+        answer = None
         if self.is_pro:
-            answer = self._ask_gigachat(prompt, image_path=image_path)
-            if answer:
-                return answer
-            reason = (self.last_error or "нет связи")[:90]
-            # Не оставляем пользователя без ответа, если GigaChat недоступен.
-            answer = self._ask_ollama(prompt, image_path=image_path)
-            if answer:
-                return answer
-            if not image_path:
-                answer = self._ask_free_cloud(prompt)
-                if answer:
-                    return answer
-            return (
-                "Не получилось получить ответ от GigaChat (%s). "
-                "Проверь интернет и правильность Pro-ключа." % reason
-            )
+            answer = self._ask_gigachat(prompt, image_path=image_path, history=history)
+            if not answer:
+                # Не оставляем пользователя без ответа, если GigaChat недоступен.
+                answer = self._ask_ollama(prompt, image_path=image_path, history=history)
+            if not answer and not image_path:
+                answer = self._ask_free_cloud(prompt, history=history)
+        else:
+            answer = self._ask_ollama(prompt, image_path=image_path, history=history)
+            if not answer and not image_path:
+                answer = self._ask_free_cloud(prompt, history=history)
 
-        answer = self._ask_ollama(prompt, image_path=image_path)
         if answer:
+            if use_history and not image_path:
+                self._remember("user", user_text or prompt)
+                self._remember("assistant", answer)
             return answer
-        if not image_path:
-            answer = self._ask_free_cloud(prompt)
-            if answer:
-                return answer
+
+        # Никаких «мертвых» ошибок: дружелюбный fallback.
+        reason = (self.last_error or "нет связи").strip()
+        if len(reason) > 160:
+            reason = reason[:160] + "..."
+        if image_path:
+            return "Не смогла разобрать картинку. Причина: %s" % reason
         return (
-            "Локальная модель не ответила. Проверь, запущен ли Ollama."
+            "Сейчас нет связи с мозгами (локально и облако). "
+            "Проверь, запущен ли Ollama, или интернет. Причина: %s" % reason
         )
 
     def check_fight(self, image_path):
         prompt = (
-            "Ты игровой штурман Кати. "
+            "Ты живой эмоциональный напарник-комментатор в игре. "
             "Текущая игра: %s. "
-            "Посмотри на скриншот и помоги игроку. "
-            "Если на экране бой, опасность, враги, таймер или нужно срочно "
-            "действовать - ответь коротко и начни ответ со слова ПАУЗА. "
+            "Если на экране игра — дай короткую живую реакцию или совет "
+            "(2–5 слов: \"Осторожно, сзади враг!\", "
+            "\"Отличный прыжок, жми дальше!\", \"Собирай лут справа!\"). "
+            "Если открыт рабочий стол или браузер — ответь строго: ПАУЗА. "
+            "Если подсказка не нужна — ответь строго: ПАУЗА. "
             "Если по скриншоту нельзя понять, что это за игра, или игра "
-            "не распознана - ответь ровно: СПРОСИ_ИГРУ. "
-            "Если это спокойная сцена и подсказка не нужна - ответь одной "
-            "короткой фразой, что сейчас можно делать. "
-            "Отвечай по-русски, живо и коротко (1-2 предложения)."
+            "не распознана - ответь строго: ПАУЗА. "
+            "Без вводных слов и лишних пояснений."
         ) % self.current_game
 
         answer = self.ask(prompt, image_path=image_path)
         clean = (answer or "").strip()
-        upper = clean.upper()
+        upper = clean.upper().replace("Ё", "Е")
         if upper.startswith("СПРОСИ_ИГРУ"):
-            return "СПРОСИ_ИГРУ"
+            return "ПАУЗА"
+        if upper.startswith("ПАУЗА"):
+            return "ПАУЗА"
+        if upper.startswith("ВСЁ_ОК") or upper.startswith("ВСЕ_ОК") or upper.startswith("ВСЕ ОК"):
+            return "ПАУЗА"
+        # На случай если модель всё же вернула длинный ответ — ужимаем.
+        words = clean.split()
+        if len(words) > 7:
+            clean = " ".join(words[:6]).rstrip(" ,.;:") + "!"
         return clean
+
+    def _history_snapshot(self):
+        with self._history_lock:
+            return list(self.history[-8:])
+
+    def _remember(self, role, content):
+        content = (content or "").strip()
+        if not content:
+            return
+        with self._history_lock:
+            self.history.append({"role": role, "content": content[:800]})
+            if len(self.history) > 12:
+                self.history = self.history[-12:]
 
     def chat_only(self, user_text):
         prompt = "Запрос пользователя: %s" % user_text
-        return self.ask(prompt)
+        answer = self.ask(prompt, use_history=True, user_text=user_text)
+        return answer
 
     def decide_action(self, user_text, apps_list):
         prompt = (

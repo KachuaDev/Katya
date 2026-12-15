@@ -94,7 +94,7 @@ from apps import AppLauncher
 from music import MusicPlayer, MUSIC_EMPTY
 
 WIDTH = 520
-HEIGHT = 700
+HEIGHT = 780
 FONT = "Segoe UI"
 
 BG = "#0a0c12"
@@ -224,12 +224,14 @@ speech_queue = queue.Queue()
 
 topmost_enabled = True
 auto_listen_enabled = True
+IS_SPEAKING = False
 navigator_enabled = False
 window_hidden_for_shot = False
 user_minimized = False
 _listen_lock = threading.Lock()
 _last_navigator_tip = ""
 _last_navigator_at = 0.0
+last_nav_phrase = ""
 
 # --- штурман ---
 navigator_thread = None
@@ -239,6 +241,7 @@ _speaking = threading.Event()
 
 
 def _speech_worker():
+    global IS_SPEAKING
     while True:
         item = speech_queue.get()
         if item is None:
@@ -253,6 +256,7 @@ def _speech_worker():
             if len(item) > 2:
                 quality = bool(item[2])
         try:
+            IS_SPEAKING = True
             _speaking.set()
             try:
                 ear.pause()
@@ -266,6 +270,9 @@ def _speech_worker():
                 ear.resume()
             except Exception:
                 pass
+            # Пауза после речи, чтобы микрофон не поймал хвост/эхо.
+            time.sleep(0.35)
+            IS_SPEAKING = False
             if speech_queue.empty():
                 _speaking.clear()
             if done is not None:
@@ -323,7 +330,8 @@ window.title("Катя 3.0")
 window.geometry("%dx%d" % (WIDTH, HEIGHT))
 window.configure(bg=BG)
 window.attributes("-topmost", True)
-window.resizable(False, False)
+window.resizable(True, True)
+window.minsize(520, 700)
 
 
 def make_button(parent, text, command, bg, fg, hover, **kwargs):
@@ -705,7 +713,8 @@ def _change_volume(delta):
     return _set_volume_percent(current + delta)
 
 
-def _read_clipboard_text():
+def get_clipboard_safe():
+    """Потокобезопасное чтение текста из буфера обмена Windows (CF_UNICODETEXT)."""
     try:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
@@ -713,15 +722,24 @@ def _read_clipboard_text():
         user32.OpenClipboard.restype = ctypes.c_bool
         user32.GetClipboardData.argtypes = [ctypes.c_uint]
         user32.GetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.argtypes = []
         user32.CloseClipboard.restype = ctypes.c_bool
         kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
         kernel32.GlobalLock.restype = ctypes.c_void_p
         kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
         kernel32.GlobalUnlock.restype = ctypes.c_bool
-        if not user32.OpenClipboard(None):
+        kernel32.GlobalSize.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalSize.restype = ctypes.c_size_t
+
+        CF_UNICODETEXT = 13
+        for _ in range(5):
+            if user32.OpenClipboard(None):
+                break
+            time.sleep(0.05)
+        else:
             return ""
         try:
-            handle = user32.GetClipboardData(13)
+            handle = user32.GetClipboardData(CF_UNICODETEXT)
             if not handle:
                 return ""
             pointer = kernel32.GlobalLock(handle)
@@ -735,6 +753,71 @@ def _read_clipboard_text():
             user32.CloseClipboard()
     except Exception:
         return ""
+
+
+def set_clipboard_safe(text):
+    """Потокобезопасная запись текста в буфер обмена Windows."""
+    try:
+        if not isinstance(text, str):
+            text = str(text)
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        CF_UNICODETEXT = 13
+        GMEM_MOVEABLE = 0x0002
+
+        kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = ctypes.c_bool
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+        user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+        user32.OpenClipboard.restype = ctypes.c_bool
+        user32.EmptyClipboard.argtypes = []
+        user32.EmptyClipboard.restype = ctypes.c_bool
+        user32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = ctypes.c_bool
+
+        data = text.encode("utf-16-le") + b"\x00\x00"
+        h_global = kernel32.GlobalAlloc(GMEM_MOVEABLE, len(data))
+        if not h_global:
+            return False
+        locked = kernel32.GlobalLock(h_global)
+        if not locked:
+            kernel32.GlobalFree(h_global)
+            return False
+        try:
+            ctypes.memmove(locked, data, len(data))
+        finally:
+            kernel32.GlobalUnlock(h_global)
+
+        for _ in range(5):
+            if user32.OpenClipboard(None):
+                break
+            time.sleep(0.05)
+        else:
+            kernel32.GlobalFree(h_global)
+            return False
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(CF_UNICODETEXT, h_global):
+                kernel32.GlobalFree(h_global)
+                return False
+            # После SetClipboardData система владеет памятью.
+            h_global = None
+            return True
+        finally:
+            user32.CloseClipboard()
+    except Exception:
+        return False
+
+
+def _read_clipboard_text():
+    return get_clipboard_safe()
 
 
 _NUMBER_WORDS = {
@@ -813,22 +896,34 @@ def _cancel_timers():
 
 
 def _clipboard_command(low):
-    if "буфер" not in low and "буфере" not in low:
-        return None
+    # Команды буфера: перевод/объяснение.
+    has_buffer_word = ("буфер" in low) or ("буфере" in low)
     explain = any(
         word in low
-        for word in ("объясни", "поясни", "расшифруй", "что в буфере")
+        for word in ("объясни", "поясни", "расшифруй", "что в буфере", "что в буфер")
     )
     translate = any(
         word in low for word in ("переведи", "перевод", "перевести")
     )
-    if not explain and not translate:
+    # "переведи" / "объясни текст" могут идти без слова "буфер"
+    wants = False
+    if has_buffer_word and (explain or translate):
+        wants = True
+    elif translate and ("буфер" in low or "это" in low or "текст" in low or low.strip() in ("переведи", "перевод")):
+        wants = True
+    elif explain and ("буфер" in low or "текст" in low or low.strip() in ("объясни", "объясни текст")):
+        wants = True
+    if not wants:
         return None
-    text = _read_clipboard_text().strip()
+
+    text = get_clipboard_safe().strip()
     if not text:
-        return "Буфер обмена пуст или там не текст."
+        msg = "Буфер обмена пуст, сначала скопируй текст через Ctrl+C."
+        return {"text": msg, "speak": msg, "copy": None}
+
     if len(text) > 3000:
         text = text[:3000] + "..."
+
     if translate:
         has_cyrillic = bool(re.search(r"[а-яА-Я]", text))
         has_latin = bool(re.search(r"[a-zA-Z]", text))
@@ -837,12 +932,20 @@ def _clipboard_command(low):
             "Переведи текст на %s. Верни только перевод, без пояснений.\n\n%s"
             % (target, text)
         )
-        return brain.chat_only(prompt)
+        result = brain.chat_only(prompt)
+        # Автоматически копируем перевод обратно в буфер.
+        copied = set_clipboard_safe(result)
+        suffix = "\n\n(Перевод скопирован в буфер обмена.)" if copied else ""
+        return {"text": (result or "").strip() + suffix, "speak": (result or "").strip(), "copy": (result or "").strip()}
+
     prompt = (
         "Объясни простыми словами, что написано в тексте из буфера обмена. "
         "Ответь по-русски, коротко и по делу.\n\n%s" % text
     )
-    return brain.chat_only(prompt)
+    result = brain.chat_only(prompt)
+    copied = set_clipboard_safe((result or "").strip())
+    suffix = "\n\n(Ответ скопирован в буфер обмена.)" if copied else ""
+    return {"text": (result or "").strip() + suffix, "speak": (result or "").strip(), "copy": (result or "").strip()}
 
 
 def _timer_command(low):
@@ -1187,11 +1290,49 @@ def open_pro_window():
         fg=TEXT,
         font=(FONT, 10),
         justify="left",
-    ).pack(anchor="w", padx=18, pady=(0, 16))
+    ).pack(anchor="w", padx=18, pady=(0, 10))
+
+    lava_url = "https://lava.top"
+    link_row = tkinter.Frame(card, bg=CARD)
+    link_row.pack(fill="x", padx=18, pady=(0, 10))
+
+    def _copy_lava_link():
+        if set_clipboard_safe(lava_url):
+            hint.config(text="Ссылка на Pro скопирована.", fg=GREEN)
+        else:
+            try:
+                win.clipboard_clear()
+                win.clipboard_append(lava_url)
+                hint.config(text="Ссылка на Pro скопирована.", fg=GREEN)
+            except Exception:
+                hint.config(text="Не удалось скопировать ссылку.", fg="#fda4af")
+
+    make_button(
+        link_row,
+        "Купить Pro (Lava.top)",
+        lambda: webbrowser.open(lava_url),
+        CYAN,
+        DARK_TEXT,
+        CYAN_HOVER,
+        font=(FONT, 8, "bold"),
+        padx=10,
+        pady=8,
+    ).pack(side="left", fill="x", expand=True, padx=(0, 6))
+    make_button(
+        link_row,
+        "Скопировать ссылку",
+        _copy_lava_link,
+        "#2b1055",
+        "#e9d5ff",
+        "#3b1a70",
+        font=(FONT, 8, "bold"),
+        padx=10,
+        pady=8,
+    ).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
     tkinter.Label(
         card,
-        text="Пароль доступа Pro",
+        text="Ключ активации / пароль Pro",
         bg=CARD,
         fg=MUTED,
         font=(FONT, 9),
@@ -1208,6 +1349,35 @@ def open_pro_window():
         show="•",
     )
     key_entry.pack(fill="x", padx=18, ipady=8, pady=(4, 6))
+
+    def _paste_key(_event=None):
+        try:
+            value = win.clipboard_get()
+        except Exception:
+            return "break"
+        if value:
+            try:
+                key_entry.delete("sel.first", "sel.last")
+            except Exception:
+                pass
+            key_entry.insert(tkinter.INSERT, value.strip())
+        return "break"
+
+    def _key_menu(event):
+        menu = tkinter.Menu(win, tearoff=0)
+        menu.add_command(label="Вставить", command=_paste_key)
+        menu.add_command(label="Копировать", command=lambda: (win.clipboard_clear(), win.clipboard_append(key_entry.selection_get())))
+        menu.add_command(label="Выделить всё", command=lambda: key_entry.select_range(0, tkinter.END))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+        return "break"
+
+    key_entry.bind("<Control-v>", _paste_key)
+    key_entry.bind("<Control-V>", _paste_key)
+    key_entry.bind("<Shift-Insert>", _paste_key)
+    key_entry.bind("<Button-3>", _key_menu)
 
     hint = tkinter.Label(card, text="", bg=CARD, fg=YELLOW, font=(FONT, 9))
     hint.pack(anchor="w", padx=18)
@@ -1433,7 +1603,8 @@ chat_card = tkinter.Frame(
     highlightthickness=1,
     bd=0,
 )
-chat_card.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+# chat_card.pack() вызывается ниже, после нижних кнопок,
+# чтобы кнопки не обрезались при маленькой высоте окна.
 
 chat_title = tkinter.Frame(chat_card, bg=CARD)
 chat_title.pack(fill="x", padx=14, pady=(10, 6))
@@ -1531,7 +1702,7 @@ def hide_window_for_screenshot():
         window.update()
     except Exception:
         pass
-    time.sleep(0.15)
+    time.sleep(0.08)
     return True
 
 
@@ -2054,7 +2225,7 @@ def handle_direct_command(user_text):
 # ---------- Штурман ----------
 def _navigator_loop():
     """Периодически снимает экран и подсказывает через brain.check_fight."""
-    global _last_navigator_tip, _last_navigator_at
+    global _last_navigator_tip, _last_navigator_at, last_nav_phrase
     shot_path = os.path.join(tempfile.gettempdir(), "katya_navigator.jpg")
     while not navigator_stop.is_set():
         if not navigator_enabled:
@@ -2063,17 +2234,21 @@ def _navigator_loop():
         try:
             safe_take_screenshot(shot_path)
             tip = (brain.check_fight(shot_path) or "").strip()
-            now = time.time()
+            normalized = tip.strip().lower().replace("ё", "е")
+            last_norm = (last_nav_phrase or "").strip().lower().replace("ё", "е")
             if (
                 tip
-                and tip != "СПРОСИ_ИГРУ"
-                and tip != _last_navigator_tip
-                and now - _last_navigator_at >= 3.0
+                and tip not in ("СПРОСИ_ИГРУ", "ВСЁ_ОК", "ВСЕ_ОК", "ПАУЗА")
+                and normalized != last_norm
             ):
                 add_message("Катя", tip)
                 say_text(tip)
+                last_nav_phrase = tip
                 _last_navigator_tip = tip
-                _last_navigator_at = now
+                _last_navigator_at = time.time()
+            elif tip in ("СПРОСИ_ИГРУ", "ВСЁ_ОК", "ВСЕ_ОК", "ПАУЗА"):
+                # Пауза/рабочий стол/браузер — молчим, не повторяем.
+                pass
         except Exception as error:
             add_message("Система", "Штурман: %s" % error)
         finally:
@@ -2082,7 +2257,7 @@ def _navigator_loop():
                     os.remove(shot_path)
             except Exception:
                 pass
-        navigator_stop.wait(4.0)
+        navigator_stop.wait(1.5)
 
 
 def toggle_navigator(force=None):
@@ -2221,6 +2396,18 @@ def _is_greeting(low):
 
 
 def process_command(user_text, from_voice=False):
+    try:
+        _process_command_inner(user_text, from_voice=from_voice)
+    except Exception as error:
+        err = str(error).strip() or "неизвестная ошибка"
+        add_message("Катя", "Упс, что-то пошло не так (%s). Попробуй ещё раз." % err[:120])
+        try:
+            say_text("Упс, что-то пошло не так. Попробуй ещё раз.")
+        except Exception:
+            pass
+
+
+def _process_command_inner(user_text, from_voice=False):
     add_message("Ты", user_text)
     low = _normalize_text(user_text)
 
@@ -2246,8 +2433,19 @@ def process_command(user_text, from_voice=False):
 
     feature_answer = handle_new_features_command(user_text)
     if feature_answer is not None:
-        add_message("Катя", feature_answer)
-        say_text(feature_answer)
+        if isinstance(feature_answer, dict):
+            msg = feature_answer.get("text") or ""
+            speak = feature_answer.get("speak") or msg
+            copy_text = feature_answer.get("copy")
+            add_message("Катя", msg)
+            # Показываем быстрые действия в виде подсказки (кнопка копирования ответа).
+            if copy_text:
+                ui_queue.put(("show_copy", copy_text))
+            if speak:
+                say_text(speak)
+        else:
+            add_message("Катя", feature_answer)
+            say_text(feature_answer)
         return
 
     direct_answer = handle_direct_command(user_text)
@@ -2296,7 +2494,7 @@ def start_katya():
         safe_take_screenshot(shot_path)
         answer = brain.check_fight(shot_path)
         add_message("Катя", answer)
-        if answer and answer != "СПРОСИ_ИГРУ":
+        if answer and answer not in ("СПРОСИ_ИГРУ", "ВСЁ_ОК", "ВСЕ_ОК"):
             say_text(answer)
         elif answer == "СПРОСИ_ИГРУ":
             add_message("Система", "Не поняла игру. Скажи название.")
@@ -2485,6 +2683,8 @@ mouth.precache(AD_DEMO_TEXT)
 bottom_card = tkinter.Frame(window, bg=BG)
 bottom_card.pack(fill="x", padx=18, pady=(0, 12))
 
+chat_card.pack(fill="both", expand=True, padx=18, pady=(0, 10))
+
 screenshot_button = make_button(
     bottom_card,
     "Смотреть экран",
@@ -2500,7 +2700,7 @@ screenshot_button.pack(side="left", fill="x", expand=True, padx=(0, 6))
 
 listen_button = make_button(
     bottom_card,
-    "Слушать",
+    "Слух «Катя»: ВКЛ",
     lambda: toggle_listen(),
     CYAN,
     DARK_TEXT,
@@ -2530,7 +2730,7 @@ def toggle_listen():
     auto_listen_enabled = not auto_listen_enabled
     if auto_listen_enabled:
         listen_button.config(
-            text="Слушать",
+            text="Слух «Катя»: ВКЛ",
             bg=CYAN,
             fg=DARK_TEXT,
             activebackground=CYAN_HOVER,
@@ -2538,7 +2738,7 @@ def toggle_listen():
         set_status("на связи", GREEN)
     else:
         listen_button.config(
-            text="Пауза",
+            text="Слух «Катя»: ВЫКЛ",
             bg="#2a1b1f",
             fg="#fda4af",
             activebackground="#3a242a",
@@ -2547,14 +2747,16 @@ def toggle_listen():
 
 
 def _voice_loop():
+    """Фоновый слух (wake/voice loop): слушает микрофон, когда Катя молчит."""
+    global IS_SPEAKING
     while True:
         try:
-            if auto_listen_enabled and not _speaking.is_set():
-                text = ear.listen()
-                if text and auto_listen_enabled:
-                    ui_queue.put(("voice", text))
-            else:
-                time.sleep(0.2)
+            if IS_SPEAKING or (not auto_listen_enabled) or _speaking.is_set():
+                time.sleep(0.1)
+                continue
+            text = ear.listen()
+            if text and auto_listen_enabled and not IS_SPEAKING:
+                ui_queue.put(("voice", text))
         except Exception:
             time.sleep(0.5)
 
@@ -2573,9 +2775,20 @@ def _ui_pump():
                 quality = bool(item[2]) if len(item) > 2 else False
                 speech_queue.put((item[1], None, quality))
             elif kind == "voice":
-                process_command(item[1], from_voice=True)
+                threading.Thread(
+                    target=process_command,
+                    args=(item[1], True),
+                    daemon=True,
+                ).start()
             elif kind == "music_ui":
                 update_music_ui()
+            elif kind == "show_copy":
+                try:
+                    set_clipboard_safe(str(item[1] or ""))
+                    set_status("скопировано", GREEN)
+                    window.after(1500, lambda: set_status("на связи" if auto_listen_enabled else "пауза", GREEN if auto_listen_enabled else YELLOW))
+                except Exception:
+                    pass
     except queue.Empty:
         pass
     try:

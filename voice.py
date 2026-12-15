@@ -51,8 +51,10 @@ except Exception:
 
 
 VOICE_NAME = "ru-RU-SvetlanaNeural"
-VOICE_RATE = "+5%"
-VOICE_RETRY_RATES = ("+5%", "+0%")
+VOICE_RATE = "+22%"
+VOICE_PITCH = "+4Hz"
+VOICE_VOLUME = "+25%"
+VOICE_RETRY_RATES = ("+22%", "+15%", "+0%")
 GOOGLE_TTS_URL = "https://translate.google.com/translate_tts"
 GOOGLE_TTS_HEADERS = {
     "User-Agent": (
@@ -331,6 +333,7 @@ def _play_mp3(path):
             _debug("mci open failed: %s" % buffer.value)
             return False
         try:
+            send("setaudio %s volume to 1000" % alias)
             result = send("play %s wait" % alias)
             if result != 0:
                 _debug("mci play failed: %s" % buffer.value)
@@ -418,7 +421,8 @@ class VoiceMouth:
         rates = VOICE_RETRY_RATES
         for rate in rates:
             path = self._cache_path(
-                "edge", "%s|%s|%s" % (text, VOICE_NAME, rate)
+                "edge",
+                "%s|%s|%s|%s|%s" % (text, VOICE_NAME, rate, VOICE_PITCH, VOICE_VOLUME),
             )
             if os.path.isfile(path) and os.path.getsize(path) > 500:
                 self._edge_block_until = 0.0
@@ -434,13 +438,15 @@ class VoiceMouth:
 
         for rate in rates:
             path = self._cache_path(
-                "edge", "%s|%s|%s" % (text, VOICE_NAME, rate)
+                "edge",
+                "%s|%s|%s|%s|%s" % (text, VOICE_NAME, rate, VOICE_PITCH, VOICE_VOLUME),
             )
             temp_path = "%s.%s.part" % (path, uuid.uuid4().hex[:8])
 
             async def synth():
                 communicate = edge_tts.Communicate(
-                    text, VOICE_NAME, rate=rate
+                    text, VOICE_NAME, rate=rate, pitch=VOICE_PITCH,
+                    volume=VOICE_VOLUME,
                 )
                 await communicate.save(temp_path)
 
@@ -603,7 +609,7 @@ class VoiceMouth:
             except Exception:
                 pass
             engine = pyttsx3.init()
-            engine.setProperty("rate", 195)
+            engine.setProperty("rate", 220)
             engine.setProperty("volume", 1.0)
             try:
                 for voice in engine.getProperty("voices"):
