@@ -533,79 +533,105 @@ class AiBrain:
         has_image = bool(image_path and os.path.exists(image_path))
         if not self._models_resolved:
             self._resolve_models()
-        model = self.vision_model if has_image else (self.text_model or self.model_name)
-        messages = [{"role": "system", "content": KATYA_STYLE}]
-        if history and not has_image:
-            messages.extend(history[-6:])
-        messages.append({"role": "user", "content": prompt})
-        if has_image:
-            messages[-1]["images"] = [image_path]
-        options = {
-            "temperature": 0.4,
-            "num_predict": 180 if has_image else 350,
-        }
-        # 1) Через python-пакет ollama (если есть).
-        if ollama is not None:
-            try:
-                try:
-                    response = ollama.chat(
-                        model=model,
-                        messages=messages,
-                        think=False,
-                        options=options,
-                        keep_alive="30m",
-                    )
-                except TypeError:
-                    response = ollama.chat(
-                        model=model,
-                        messages=messages,
-                        options=options,
-                        keep_alive="30m",
-                    )
-                reply = response["message"]
-                raw = (reply.get("content") or "").strip()
-                text = self._clean_reply(raw)
-                if text:
-                    return text
-            except Exception as error:
-                self._log("ollama", model, error)
 
-        # 2) Прямой HTTP fallback к локальному Ollama (без python-пакета).
-        if requests is None:
-            return None
-        try:
-            payload = {
-                "model": model,
-                "messages": messages,
-                "stream": False,
-                "options": options,
-                "keep_alive": "30m",
-            }
-            # Для vision через HTTP API ollama принимает images как base64.
+        if has_image:
+            candidates = []
+            for name in [self.vision_model] + list(VISION_MODEL_CANDIDATES):
+                if name and name not in candidates:
+                    candidates.append(name)
+            # Добавим другие установленные vision-модели как запасной вариант.
+            for name in self._installed_models():
+                low = name.lower()
+                if any(k in low for k in ("vl", "vision", "llava", "moondream", "minicpm-v")) and name not in candidates:
+                    candidates.append(name)
+        else:
+            model = self.text_model or self.model_name
+            candidates = [model]
+
+        last_error = None
+        for model in candidates:
+            messages = [{"role": "system", "content": KATYA_STYLE}]
+            if history and not has_image:
+                messages.extend(history[-6:])
+            messages.append({"role": "user", "content": prompt})
             if has_image:
-                import base64
-                with open(image_path, "rb") as img_f:
-                    b64 = base64.b64encode(img_f.read()).decode("ascii")
-                payload["messages"] = [
-                    {"role": "system", "content": KATYA_STYLE},
-                    {"role": "user", "content": prompt, "images": [b64]},
-                ]
-            resp = requests.post(
-                "http://127.0.0.1:11434/api/chat",
-                json=payload,
-                timeout=(5, 120),
-            )
-            if resp.ok:
-                data = resp.json()
-                raw = ((data.get("message") or {}).get("content") or "").strip()
-                text = self._clean_reply(raw)
-                if text:
-                    return text
-                self._log("ollama-http", model, "empty response")
-            else:
-                self._log("ollama-http", model, "HTTP %s" % resp.status_code)
-        except Exception as error:
-            self._log("ollama-http", model, error)
+                messages[-1]["images"] = [image_path]
+            options = {
+                "temperature": 0.2 if has_image else 0.4,
+                "num_predict": 180 if has_image else 350,
+                "repeat_penalty": 1.15,
+            }
+
+            # 1) Через python-пакет ollama (если есть).
+            if ollama is not None:
+                try:
+                    try:
+                        response = ollama.chat(
+                            model=model,
+                            messages=messages,
+                            think=False,
+                            options=options,
+                            keep_alive="30m",
+                        )
+                    except TypeError:
+                        response = ollama.chat(
+                            model=model,
+                            messages=messages,
+                            options=options,
+                            keep_alive="30m",
+                        )
+                    reply = response["message"]
+                    raw = (reply.get("content") or "").strip()
+                    text = self._clean_reply(raw)
+                    if text:
+                        return text
+                    last_error = "empty response"
+                except Exception as error:
+                    last_error = error
+                    self._log("ollama", model, error)
+
+            # 2) Прямой HTTP fallback к локальному Ollama (без python-пакета).
+            if requests is None:
+                continue
+            try:
+                payload = {
+                    "model": model,
+                    "messages": messages,
+                    "stream": False,
+                    "options": options,
+                    "keep_alive": "30m",
+                }
+                # Для vision через HTTP API ollama принимает images как base64.
+                if has_image:
+                    import base64
+                    with open(image_path, "rb") as img_f:
+                        b64 = base64.b64encode(img_f.read()).decode("ascii")
+                    payload["messages"] = [
+                        {"role": "system", "content": KATYA_STYLE},
+                        {"role": "user", "content": prompt, "images": [b64]},
+                    ]
+                resp = requests.post(
+                    "http://127.0.0.1:11434/api/chat",
+                    json=payload,
+                    timeout=(5, 120),
+                )
+                if resp.ok:
+                    data = resp.json()
+                    raw = ((data.get("message") or {}).get("content") or "").strip()
+                    text = self._clean_reply(raw)
+                    if text:
+                        return text
+                    last_error = "empty response"
+                    self._log("ollama-http", model, "empty response")
+                else:
+                    last_error = "HTTP %s" % resp.status_code
+                    self._log("ollama-http", model, "HTTP %s" % resp.status_code)
+            except Exception as error:
+                last_error = error
+                self._log("ollama-http", model, error)
+
+        if last_error is not None:
+            self.last_error = str(last_error)[:200]
         return None
 
     def _ask_free_cloud(self, prompt, history=None):
