@@ -462,12 +462,14 @@ class AiBrain:
                 with open(image_path, "rb") as handle:
                     uploaded = client.upload_file(handle)
                 messages[-1]["attachments"] = [uploaded.id_]
+            max_tokens = 25 if has_image else 400
+            temperature = 0.2 if has_image else 0.4
             try:
                 result = client.chat(
                     {
                         "messages": messages,
-                        "temperature": 0.4,
-                        "max_tokens": 400,
+                        "temperature": temperature,
+                        "max_tokens": max_tokens,
                     }
                 )
             except Exception:
@@ -674,11 +676,10 @@ class AiBrain:
         answer = None
         if self.is_pro:
             answer = self._ask_gigachat(prompt, image_path=image_path, history=history)
-            if not answer:
-                # Не оставляем пользователя без ответа, если GigaChat недоступен.
-                answer = self._ask_ollama(prompt, image_path=image_path, history=history)
             if not answer and not image_path:
+                # Для обычного чата можно дать облачный резерв, но НЕ локальную Qwen.
                 answer = self._ask_free_cloud(prompt, history=history)
+            # Для картинок/штурмана в Pro: строго облако (GigaChat), без Ollama.
         else:
             answer = self._ask_ollama(prompt, image_path=image_path, history=history)
             if not answer and not image_path:
@@ -702,18 +703,25 @@ class AiBrain:
         )
 
     def check_fight(self, image_path):
-        prompt = (
-            "Ты живой эмоциональный напарник-комментатор в игре. "
-            "Текущая игра: %s. "
-            "Если на экране игра — дай короткую живую реакцию или совет "
-            "(2–5 слов: \"Осторожно, сзади враг!\", "
-            "\"Отличный прыжок, жми дальше!\", \"Собирай лут справа!\"). "
-            "Если открыт рабочий стол или браузер — ответь строго: ПАУЗА. "
-            "Если подсказка не нужна — ответь строго: ПАУЗА. "
-            "Если по скриншоту нельзя понять, что это за игра, или игра "
-            "не распознана - ответь строго: ПАУЗА. "
-            "Без вводных слов и лишних пояснений."
-        ) % self.current_game
+        if self.is_pro:
+            prompt = (
+                "Игровой штурман. Скажи ОДНО действие из 2–3 слов по-русски "
+                "(пример: \"Прыгай влево!\", \"Убегай назад!\", \"Жми атаку!\"). "
+                "Без рассуждений. Если на экране не игра/рабочий стол/браузер — ответь строго: ПАУЗА."
+            )
+        else:
+            prompt = (
+                "Ты живой эмоциональный напарник-комментатор в игре. "
+                "Текущая игра: %s. "
+                "Если на экране игра — дай короткую живую реакцию или совет "
+                "(2–5 слов: \"Осторожно, сзади враг!\", "
+                "\"Отличный прыжок, жми дальше!\", \"Собирай лут справа!\"). "
+                "Если открыт рабочий стол или браузер — ответь строго: ПАУЗА. "
+                "Если подсказка не нужна — ответь строго: ПАУЗА. "
+                "Если по скриншоту нельзя понять, что это за игра, или игра "
+                "не распознана - ответь строго: ПАУЗА. "
+                "Без вводных слов и лишних пояснений."
+            ) % self.current_game
 
         answer = self.ask(prompt, image_path=image_path)
         clean = (answer or "").strip()

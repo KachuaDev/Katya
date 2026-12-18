@@ -2224,15 +2224,35 @@ def handle_direct_command(user_text):
 
 # ---------- Штурман ----------
 def _navigator_loop():
-    """Периодически снимает экран и подсказывает через brain.check_fight."""
+    """Строгий последовательный штурман: кадр -> ответ -> озвучка -> пауза."""
     global _last_navigator_tip, _last_navigator_at, last_nav_phrase
     shot_path = os.path.join(tempfile.gettempdir(), "katya_navigator.jpg")
     while not navigator_stop.is_set():
         if not navigator_enabled:
-            navigator_stop.wait(1.0)
+            try:
+                eye.reset_motion()
+            except Exception:
+                pass
+            navigator_stop.wait(0.5)
             continue
         try:
-            safe_take_screenshot(shot_path)
+            # 1) Один сжатый скриншот (512px, JPEG 50%).
+            hide_window_for_screenshot()
+            try:
+                eye.take_screenshot_fast(shot_path)
+            finally:
+                restore_window_after_screenshot()
+
+            # 2) Если кадр почти не изменился — не шлём лишний запрос.
+            try:
+                changed = eye.has_major_change(shot_path, threshold=6.0)
+            except Exception:
+                changed = True
+            if not changed:
+                navigator_stop.wait(0.8)
+                continue
+
+            # 3) Ждём ответ (без новых снимков в это время).
             tip = (brain.check_fight(shot_path) or "").strip()
             normalized = tip.strip().lower().replace("ё", "е")
             last_norm = (last_nav_phrase or "").strip().lower().replace("ё", "е")
@@ -2243,21 +2263,27 @@ def _navigator_loop():
             ):
                 add_message("Катя", tip)
                 say_text(tip)
+                # 4) Ждём окончания озвучки, потом пауза перед следующим кадром.
+                while IS_SPEAKING or _speaking.is_set():
+                    if navigator_stop.is_set() or not navigator_enabled:
+                        break
+                    time.sleep(0.1)
                 last_nav_phrase = tip
                 _last_navigator_tip = tip
                 _last_navigator_at = time.time()
-            elif tip in ("СПРОСИ_ИГРУ", "ВСЁ_ОК", "ВСЕ_ОК", "ПАУЗА"):
-                # Пауза/рабочий стол/браузер — молчим, не повторяем.
-                pass
+                navigator_stop.wait(1.5)
+                continue
+            # Пауза/нет ответа/повтор — короткая пауза и следующий цикл.
+            navigator_stop.wait(0.8)
         except Exception as error:
             add_message("Система", "Штурман: %s" % error)
+            navigator_stop.wait(1.0)
         finally:
             try:
                 if os.path.exists(shot_path):
                     os.remove(shot_path)
             except Exception:
                 pass
-        navigator_stop.wait(1.5)
 
 
 def toggle_navigator(force=None):
