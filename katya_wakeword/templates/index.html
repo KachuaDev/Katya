@@ -162,7 +162,7 @@
         <div class="meter"><i id="confBar"></i></div>
       </div>
       <div class="detect" id="detectBox">ОЖИДАНИЕ · ПРОИЗНОСИТЕ «КАТЯ»</div>
-      <div class="foot" id="liveInfo">Порог срабатывания: 65%</div>
+      <div class="foot" id="liveInfo">Порог срабатывания: 95%</div>
     </div>
   </section>
 
@@ -335,7 +335,7 @@ async function updateStats(stats){
     document.getElementById('modelInfo').textContent =
       'Последнее обучение: ' + (m.modified||'—') + ' · ' + m.samples + ' примеров · ' +
       m.size_kb + ' КБ' + (m.onnx ? ' · ONNX экспортирован' : '');
-    document.getElementById('liveInfo').textContent = 'Порог срабатывания: 65% · модель готова';
+    document.getElementById('liveInfo').textContent = 'Порог срабатывания: ' + (m.threshold || 95) + '% · модель готова';
   }else{
     dot.classList.remove('on'); lbl.textContent = 'Модель не обучена';
   }

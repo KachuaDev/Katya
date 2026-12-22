@@ -2785,7 +2785,7 @@ def _get_wake_detector():
     _wake_detector_tried = True
     try:
         from katya_wakeword.katya_detector import KatyaWakeWordDetector
-        wake_detector = KatyaWakeWordDetector(threshold=0.8)
+        wake_detector = KatyaWakeWordDetector(threshold=0.95)
         add_message("Система", "Wake word «Катя»: локальная модель активна")
     except Exception:
         wake_detector = None

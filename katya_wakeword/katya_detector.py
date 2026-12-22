@@ -33,7 +33,7 @@ except ImportError:
         process_audio,
     )
 
-DEFAULT_THRESHOLD = 0.8
+DEFAULT_THRESHOLD = 0.95
 
 
 def _default_model_path():

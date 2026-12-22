@@ -80,7 +80,12 @@ def _model_info():
             m = pickle.load(handle)
         return {
             "trained": True,
-            "accuracy": round(float(m.get("train_accuracy", 0.0)) * 100, 1),
+            "accuracy": round(float(m.get("val_accuracy", m.get("train_accuracy", 0.0))) * 100, 1),
+            "pos_recall": round(float(m.get("pos_recall", 0.0)) * 100, 1),
+            "neg_fpr": round(float(m.get("neg_fpr", 0.0)) * 100, 1),
+            "stress_fpr": round(float(m.get("stress_fpr", 0.0)) * 100, 1),
+            "epochs": int(m.get("epochs", 0)),
+            "threshold": 95,
             "samples": int(m.get("n_samples", 0)),
             "size_kb": round(os.path.getsize(DEFAULT_MODEL) / 1024.0, 1),
             "onnx": os.path.exists(os.path.join(MODELS_DIR, "katya_wakeword.onnx")),
