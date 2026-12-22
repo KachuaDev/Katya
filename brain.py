@@ -3,6 +3,7 @@ import base64
 import datetime
 import hashlib
 import hmac
+import io
 import os
 import sys
 import threading
@@ -45,8 +46,23 @@ ENCRYPTED_GIGACHAT_KEY = "zxlkDr/XVTWpyKqipVhT9hFidjAlaZSCcRernypmDVfYN0oKvepNNq
 PRO_KEY_HASH_HEX = "825d2266f2bd035ce48ce3d6e86a059b4b2146037f2dc6ef3d43c0e8700c6623"
 
 GIGACHAT_MODEL = "GigaChat-2"
-GIGACHAT_VISION_MODEL = "GigaChat-2-Pro"
+GIGACHAT_VISION_MODEL = "GigaChat-2-Pro"  # оставлено для совместимости; в PRO-штурмане не используется
 GIGACHAT_IMAGE_INTERVAL = 1.2
+
+# PRO-штурман: собственная квантованная VLM в локальной Ollama (без облака).
+OLLAMA_URL = "http://localhost:11434"
+NAVIGATOR_MODEL = "katya-navigator:q4"
+NAVIGATOR_IMAGE_SIZE = (768, 432)
+NAVIGATOR_IMAGE_QUALITY = 65
+NAVIGATOR_KEEP_ALIVE = "30m"
+NAVIGATOR_MOTION_THRESHOLD = 3.0
+NAVIGATOR_SYSTEM_PROMPT = (
+    "Ты игровой штурман Катя. По скриншоту дай ОДНУ короткую тактическую "
+    "команду по-русски (2–7 слов), что делать прямо сейчас: направление, "
+    "опасность, действие. Если на экране не игра, пауза или ситуация не "
+    "изменилась — ответь строго: ПАУЗА. Без рассуждений."
+)
+NAVIGATOR_PROMPT = "Что делать прямо сейчас? Дай одну короткую тактическую команду."
 
 FREE_CLOUD_URL = "https://text.pollinations.ai/openai"
 KEY_SALT = "KATYA_SECRET_2026"
@@ -204,6 +220,13 @@ class AiBrain:
         self._gigachat_credentials = ""
         self._giga_lock = threading.Lock()
         self._giga_clients = {}
+
+        # PRO-штурман: локальная квантованная модель или лёгкий резерв.
+        self._navigator_lock = threading.Lock()
+        self.navigator_mode = "checking"  # "local" | "fallback"
+        self._navigator_check_at = 0.0
+        self._nav_last_thumb = None
+        self.navigator_last_ms = 0.0
 
         self.hwid = get_hwid()
 
@@ -438,7 +461,152 @@ class AiBrain:
             self._giga_clients[model] = client
             return client
 
-    def _ask_gigachat(self, prompt, image_path=None, history=None):
+    # ------------------------------------------------------------------
+    # PRO-штурман: локальная квантованная модель katya-navigator:q4
+    # GigaChat в PRO используется только для голоса и текстовых запросов.
+    # ------------------------------------------------------------------
+    @property
+    def navigator_local(self):
+        """True, если PRO-штурман работает через локальную katya-navigator:q4."""
+        return bool(self.is_pro and self._local_navigator_ready())
+
+    def _nav_log(self, message):
+        try:
+            print("[katya:navigator] %s" % message, flush=True)
+        except Exception:
+            pass
+
+    def _local_navigator_ready(self, force=False):
+        """Авто-выбор под железо: katya-navigator:q4 иначе лёгкий резервный режим."""
+        now = time.monotonic()
+        if not force and now - self._navigator_check_at < 10.0:
+            return self.navigator_mode == "local"
+        with self._navigator_lock:
+            self._navigator_check_at = now
+            ready = False
+            if requests is not None:
+                try:
+                    resp = requests.get(OLLAMA_URL + "/api/tags", timeout=(1, 2))
+                    if resp.ok:
+                        names = {
+                            str(m.get("name") or m.get("model") or "")
+                            for m in (resp.json().get("models") or [])
+                        }
+                        base = NAVIGATOR_MODEL.split(":")[0]
+                        ready = any(
+                            n == NAVIGATOR_MODEL or n.split(":")[0] == base
+                            for n in names
+                        )
+                except Exception:
+                    ready = False
+            if ready and self.navigator_mode != "local":
+                self.navigator_mode = "local"
+                self._nav_log(
+                    "%s доступна → PRO-штурман работает через локальную модель"
+                    % NAVIGATOR_MODEL
+                )
+            elif not ready and self.navigator_mode != "fallback":
+                self.navigator_mode = "fallback"
+                self._nav_log(
+                    "%s недоступна → включён лёгкий резервный режим "
+                    "(анализ экрана без облачного GigaChat)"
+                    % NAVIGATOR_MODEL
+                )
+            return ready
+
+    def grab_navigator_frame(self, check_motion=True):
+        """Скриншот 768x432 JPEG quality=65 в памяти (mss + PIL + io.BytesIO).
+
+        Возвращает None, если кадр почти не изменился (экономия VRAM/CPU).
+        """
+        import mss
+        from PIL import Image, ImageChops, ImageStat
+
+        with mss.mss() as sct:
+            shot = sct.grab(sct.monitors[1])
+            picture = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        try:
+            picture = picture.resize(NAVIGATOR_IMAGE_SIZE, Image.LANCZOS)
+            thumb = picture.convert("L").resize((64, 36), Image.BILINEAR)
+            if check_motion and self._nav_last_thumb is not None:
+                diff = ImageChops.difference(thumb, self._nav_last_thumb)
+                score = sum(ImageStat.Stat(diff).mean) / 3.0
+                if score < NAVIGATOR_MOTION_THRESHOLD:
+                    return None
+            self._nav_last_thumb = thumb.copy()
+            buf = io.BytesIO()
+            picture.save(
+                buf, format="JPEG", quality=NAVIGATOR_IMAGE_QUALITY, optimize=True
+            )
+            return buf.getvalue()
+        finally:
+            try:
+                picture.close()
+            except Exception:
+                pass
+
+    def ask_navigator(self, image_bytes=None, prompt=None, check_motion=True):
+        """Запрос к katya-navigator:q4 через /api/generate с замером в мс."""
+        if not self._local_navigator_ready():
+            return None
+        if image_bytes is None:
+            image_bytes = self.grab_navigator_frame(check_motion=check_motion)
+        if not image_bytes:
+            return ""
+        if requests is None:
+            self.last_error = "Модуль requests не установлен."
+            return None
+
+        payload = {
+            "model": NAVIGATOR_MODEL,
+            "prompt": prompt or NAVIGATOR_PROMPT,
+            "system": NAVIGATOR_SYSTEM_PROMPT,
+            "images": [base64.b64encode(image_bytes).decode("ascii")],
+            "stream": False,
+            "keep_alive": NAVIGATOR_KEEP_ALIVE,
+            "options": {"num_predict": 40, "temperature": 0.2},
+        }
+        started = time.perf_counter()
+        try:
+            resp = requests.post(
+                OLLAMA_URL + "/api/generate",
+                json=payload,
+                timeout=(3, 30),
+            )
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            self.navigator_last_ms = elapsed_ms
+            if not resp.ok:
+                self._log(
+                    "navigator", NAVIGATOR_MODEL,
+                    "HTTP %s (%d ms)" % (resp.status_code, elapsed_ms),
+                )
+                return None
+            data = resp.json()
+            raw = (data.get("response") or "").strip()
+            text = self._clean_reply(raw).strip().strip('"«»').strip()
+            eval_ns = float(data.get("eval_duration", 0) or 0)
+            gen_ms = int(eval_ns / 1e6) if eval_ns > 0 else elapsed_ms
+            if text:
+                self._nav_log(
+                    "%d ms (генерация %d ms) · %s"
+                    % (elapsed_ms, gen_ms, text[:90])
+                )
+            else:
+                self._nav_log("%d ms · пустой ответ" % elapsed_ms)
+            return text or None
+        except Exception as error:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            self.navigator_last_ms = elapsed_ms
+            self._log("navigator", NAVIGATOR_MODEL, "%s (%d ms)" % (error, elapsed_ms))
+            self._local_navigator_ready(force=True)
+            return None
+
+    def reset_navigator_motion(self):
+        with self._navigator_lock:
+            self._nav_last_thumb = None
+
+    def _ask_gigachat(self, prompt, history=None):
+        """Обычное голосовое общение и текстовые запросы (только текст, без скриншотов)."""
         if not self.is_pro:
             return None
         if GigaChat is None:
@@ -450,32 +618,22 @@ class AiBrain:
             self.last_error = "Ключ GigaChat не расшифрован."
             return None
 
-        has_image = bool(image_path and os.path.exists(image_path))
-        model = GIGACHAT_VISION_MODEL if has_image else GIGACHAT_MODEL
         messages = [{"role": "system", "content": KATYA_STYLE}]
-        if history and not has_image:
+        if history:
             messages.extend(history[-6:])
         messages.append({"role": "user", "content": prompt})
         try:
-            client = self._gigachat_client(model)
-            if has_image:
-                with open(image_path, "rb") as handle:
-                    uploaded = client.upload_file(handle)
-                messages[-1]["attachments"] = [uploaded.id_]
-            max_tokens = 25 if has_image else 400
-            temperature = 0.2 if has_image else 0.4
+            client = self._gigachat_client(GIGACHAT_MODEL)
             try:
                 result = client.chat(
                     {
                         "messages": messages,
-                        "temperature": temperature,
-                        "max_tokens": max_tokens,
+                        "temperature": 0.4,
+                        "max_tokens": 400,
                     }
                 )
             except Exception:
                 # Некоторые версии API не принимают роль system.
-                if has_image:
-                    return None
                 result = client.chat(
                     {
                         "messages": [
@@ -498,7 +656,7 @@ class AiBrain:
                 self.last_error = "GigaChat вернул пустой ответ."
             return text or None
         except Exception as error:
-            self._log("gigachat", model, error)
+            self._log("gigachat", GIGACHAT_MODEL, error)
             return None
 
     # ------------------------------------------------------------------
@@ -605,7 +763,6 @@ class AiBrain:
                 }
                 # Для vision через HTTP API ollama принимает images как base64.
                 if has_image:
-                    import base64
                     with open(image_path, "rb") as img_f:
                         b64 = base64.b64encode(img_f.read()).decode("ascii")
                     payload["messages"] = [
@@ -670,16 +827,19 @@ class AiBrain:
             return None
 
     def ask(self, prompt, image_path=None, use_history=False, user_text=None):
-        # Pro   -> прямой GigaChat API (GigaChat-2 / GigaChat-2-Pro).
-        # Free  -> локальная Ollama и бесплатный облачный резерв.
+        # Pro + скриншот -> локальная katya-navigator:q4 (или лёгкий резерв).
+        # Pro + текст/голос -> прямой GigaChat API (только текст).
+        # Free              -> локальная Ollama и бесплатный облачный резерв.
         history = self._history_snapshot() if (use_history and not image_path) else None
         answer = None
         if self.is_pro:
-            answer = self._ask_gigachat(prompt, image_path=image_path, history=history)
-            if not answer and not image_path:
-                # Для обычного чата можно дать облачный резерв, но НЕ локальную Qwen.
-                answer = self._ask_free_cloud(prompt, history=history)
-            # Для картинок/штурмана в Pro: строго облако (GigaChat), без Ollama.
+            if image_path:
+                answer = self.check_fight(image_path)
+            else:
+                answer = self._ask_gigachat(prompt, history=history)
+                if not answer:
+                    # Для обычного чата можно дать облачный резерв, но НЕ локальную Qwen.
+                    answer = self._ask_free_cloud(prompt, history=history)
         else:
             answer = self._ask_ollama(prompt, image_path=image_path, history=history)
             if not answer and not image_path:
@@ -702,13 +862,14 @@ class AiBrain:
             "Проверь, запущен ли Ollama, или интернет. Причина: %s" % reason
         )
 
-    def check_fight(self, image_path):
+    def check_fight(self, image_path=None):
         if self.is_pro:
-            prompt = (
-                "Игровой штурман. Скажи ОДНО действие из 2–3 слов по-русски "
-                "(пример: \"Прыгай влево!\", \"Убегай назад!\", \"Жми атаку!\"). "
-                "Без рассуждений. Если на экране не игра/рабочий стол/браузер — ответь строго: ПАУЗА."
-            )
+            if self._local_navigator_ready():
+                # PRO на мощном ПК: собственная квантованная модель, кадр в памяти.
+                answer = self.ask_navigator()
+            else:
+                # Лёгкий резерв на слабом ноутбуке: без тяжёлого vision и без GigaChat.
+                answer = "ПАУЗА"
         else:
             prompt = (
                 "Ты живой эмоциональный напарник-комментатор в игре. "
@@ -722,8 +883,7 @@ class AiBrain:
                 "не распознана - ответь строго: ПАУЗА. "
                 "Без вводных слов и лишних пояснений."
             ) % self.current_game
-
-        answer = self.ask(prompt, image_path=image_path)
+            answer = self.ask(prompt, image_path=image_path)
         clean = (answer or "").strip()
         upper = clean.upper().replace("Ё", "Е")
         if upper.startswith("СПРОСИ_ИГРУ"):
@@ -734,8 +894,9 @@ class AiBrain:
             return "ПАУЗА"
         # На случай если модель всё же вернула длинный ответ — ужимаем.
         words = clean.split()
-        if len(words) > 7:
-            clean = " ".join(words[:6]).rstrip(" ,.;:") + "!"
+        limit = 10 if (self.is_pro and self.navigator_mode == "local") else 7
+        if len(words) > limit:
+            clean = " ".join(words[:limit - 1]).rstrip(" ,.;:") + "!"
         return clean
 
     def _history_snapshot(self):
@@ -769,17 +930,39 @@ class AiBrain:
 
     def warm_up(self):
         if self.is_pro:
-            if GigaChat is None or not self._gigachat_credentials:
-                return False
-            try:
-                client = self._gigachat_client(GIGACHAT_MODEL)
-                get_token = getattr(client, "get_token", None)
-                if callable(get_token):
-                    get_token()
-                return True
-            except Exception as error:
-                self._log("gigachat:warm_up", GIGACHAT_MODEL, error)
-                return False
+            # Держим katya-navigator:q4 постоянно в VRAM (keep_alive="30m").
+            nav_ok = False
+            if self._local_navigator_ready() and requests is not None:
+                try:
+                    resp = requests.post(
+                        OLLAMA_URL + "/api/generate",
+                        json={
+                            "model": NAVIGATOR_MODEL,
+                            "prompt": "ok",
+                            "stream": False,
+                            "keep_alive": NAVIGATOR_KEEP_ALIVE,
+                            "options": {"num_predict": 1, "temperature": 0.0},
+                        },
+                        timeout=(2, 60),
+                    )
+                    nav_ok = bool(resp.ok)
+                    if nav_ok:
+                        self._nav_log("модель загружена в VRAM (keep_alive=30m)")
+                except Exception as error:
+                    self._log("navigator:warm_up", NAVIGATOR_MODEL, error)
+                    self._local_navigator_ready(force=True)
+            # GigaChat: только для обычного голосового/текстового общения.
+            chat_ok = False
+            if GigaChat is not None and self._gigachat_credentials:
+                try:
+                    client = self._gigachat_client(GIGACHAT_MODEL)
+                    get_token = getattr(client, "get_token", None)
+                    if callable(get_token):
+                        get_token()
+                    chat_ok = True
+                except Exception as error:
+                    self._log("gigachat:warm_up", GIGACHAT_MODEL, error)
+            return nav_ok or chat_ok
 
         if ollama is None:
             return False

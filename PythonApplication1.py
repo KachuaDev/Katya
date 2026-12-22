@@ -2224,7 +2224,7 @@ def handle_direct_command(user_text):
 
 # ---------- Штурман ----------
 def _navigator_loop():
-    """Строгий последовательный штурман: кадр -> ответ -> озвучка -> пауза."""
+    """Отдельный фоновый поток: PRO -> локальная katya-navigator:q4, Free -> Ollama."""
     global _last_navigator_tip, _last_navigator_at, last_nav_phrase
     shot_path = os.path.join(tempfile.gettempdir(), "katya_navigator.jpg")
     while not navigator_stop.is_set():
@@ -2233,27 +2233,49 @@ def _navigator_loop():
                 eye.reset_motion()
             except Exception:
                 pass
+            brain.reset_navigator_motion()
             navigator_stop.wait(0.5)
             continue
         try:
-            # 1) Один сжатый скриншот (512px, JPEG 50%).
-            hide_window_for_screenshot()
-            try:
-                eye.take_screenshot_fast(shot_path)
-            finally:
-                restore_window_after_screenshot()
+            if brain.navigator_local:
+                # PRO: кадр 768x432 в памяти, /api/generate, keep_alive=30m,
+                # num_predict=40, temperature=0.2, замер скорости в мс.
+                hide_window_for_screenshot()
+                try:
+                    tip = (brain.ask_navigator() or "").strip()
+                finally:
+                    restore_window_after_screenshot()
+                if not tip:
+                    navigator_stop.wait(0.6)
+                    continue
+                ui_queue.put(
+                    ("status", "штурман %d мс" % brain.navigator_last_ms, GREEN, True)
+                )
+            else:
+                if brain.is_pro:
+                    # Лёгкий резервный режим (слабый ноутбук): без облака и тяжёлого vision.
+                    ui_queue.put(("status", "штурман: резервный режим", YELLOW))
+                    navigator_stop.wait(3.0)
+                    continue
+                # 1) Один сжатый скриншот (512px, JPEG 50%).
+                hide_window_for_screenshot()
+                try:
+                    eye.take_screenshot_fast(shot_path)
+                finally:
+                    restore_window_after_screenshot()
 
-            # 2) Если кадр почти не изменился — не шлём лишний запрос.
-            try:
-                changed = eye.has_major_change(shot_path, threshold=6.0)
-            except Exception:
-                changed = True
-            if not changed:
-                navigator_stop.wait(0.8)
-                continue
+                # 2) Если кадр почти не изменился — не шлём лишний запрос.
+                try:
+                    changed = eye.has_major_change(shot_path, threshold=6.0)
+                except Exception:
+                    changed = True
+                if not changed:
+                    navigator_stop.wait(0.8)
+                    continue
 
-            # 3) Ждём ответ (без новых снимков в это время).
-            tip = (brain.check_fight(shot_path) or "").strip()
+                # 3) Ждём ответ (без новых снимков в это время).
+                tip = (brain.check_fight(shot_path) or "").strip()
+
             normalized = tip.strip().lower().replace("ё", "е")
             last_norm = (last_nav_phrase or "").strip().lower().replace("ё", "е")
             if (
@@ -2515,9 +2537,12 @@ def send_text(event=None):
 
 def start_katya():
     add_message("Система", "Смотрю на экран и думаю...")
-    shot_path = os.path.join(tempfile.gettempdir(), "katya_eye.jpg")
+    shot_path = None
     try:
-        safe_take_screenshot(shot_path)
+        if not brain.is_pro:
+            # PRO работает с кадром в памяти (768x432, JPEG 65), без файлов.
+            shot_path = os.path.join(tempfile.gettempdir(), "katya_eye.jpg")
+            safe_take_screenshot(shot_path)
         answer = brain.check_fight(shot_path)
         add_message("Катя", answer)
         if answer and answer not in ("СПРОСИ_ИГРУ", "ВСЁ_ОК", "ВСЕ_ОК"):
@@ -2528,7 +2553,7 @@ def start_katya():
         add_message("Система", "Ошибка скриншота: %s" % error)
     finally:
         try:
-            if os.path.exists(shot_path):
+            if shot_path and os.path.exists(shot_path):
                 os.remove(shot_path)
         except Exception:
             pass
@@ -2881,6 +2906,19 @@ def _ui_pump():
                     args=(item[1], True),
                     daemon=True,
                 ).start()
+            elif kind == "status":
+                try:
+                    set_status(str(item[1]), item[2] if len(item) > 2 else GREEN)
+                    if len(item) > 3 and item[3]:
+                        window.after(
+                            2000,
+                            lambda: set_status(
+                                "на связи" if auto_listen_enabled else "пауза",
+                                GREEN if auto_listen_enabled else YELLOW,
+                            ),
+                        )
+                except Exception:
+                    pass
             elif kind == "music_ui":
                 update_music_ui()
             elif kind == "show_copy":

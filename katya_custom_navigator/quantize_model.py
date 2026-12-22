@@ -57,6 +57,7 @@ GGUF_PY_FILES = (
 )
 
 QWEN_TEMPLATE = (
+    "{{- if messages }}"
     "{{- if messages[0]['role'] == 'system' }}"
     "{{- set system_message = messages[0]['content'] }}"
     "{{- else }}"
@@ -83,6 +84,15 @@ QWEN_TEMPLATE = (
     "{{- if add_generation_prompt }}"
     "<|im_start|>assistant\n"
     "{{- endif }}"
+    "{{- else }}"
+    "<|im_start|>system\n{{ .System }}<|im_end|>\n"
+    "<|im_start|>user\n"
+    "{{- if .Images }}"
+    "<|vision_start|><|image_pad|><|vision_end|>"
+    "{{- end }}"
+    "{{ .Prompt }}<|im_end|>\n"
+    "<|im_start|>assistant\n"
+    "{{- end }}"
 )
 
 
