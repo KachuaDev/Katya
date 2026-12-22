@@ -1,0 +1,20 @@
+# QLoRA-дообучение VLM: отдельный venv на Python 3.11 / 3.12 / 3.14
+# На Python 3.15 wheels torch / bitsandbytes / peft могут отсутствовать.
+# Для GTX 1660 SUPER (sm_75) ставьте CUDA-сборку torch 12.1 и используйте fp16:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu121
+#   pip install -r requirements_train.txt
+torch>=2.3,<3
+transformers>=4.49,<5
+peft>=0.13
+bitsandbytes>=0.44
+accelerate>=1.0
+datasets>=2.19
+safetensors>=0.4
+huggingface_hub>=0.25
+sentencepiece>=0.2
+protobuf>=4.25
+Pillow>=10.0
+tqdm>=4.66
+# Опционально для экспорта vision-энкодера в ONNX INT8:
+# onnx>=1.17
+# onnxruntime>=1.19

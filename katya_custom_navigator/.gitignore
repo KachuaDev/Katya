@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv_train/
+venv/
+dataset/
+models/
+tools/
+configs/
+*.zip
+*.gguf
+*.onnx
+*.log

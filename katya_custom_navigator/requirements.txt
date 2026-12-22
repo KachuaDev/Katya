@@ -1,0 +1,11 @@
+# Runtime: сборщик датасета, инференс QuantizedNavigator, квантование
+# Python 3.11+ (текущая машина: 3.15 — все эти пакеты доступны)
+mss>=9.0
+Pillow>=10.0
+numpy>=1.26
+requests>=2.31
+keyboard>=0.13
+sounddevice>=0.4
+ollama>=0.4
+# Голосовой комментарий в collect_dataset.py (опционально, ~1 ГБ моделей):
+# faster-whisper>=1.0
