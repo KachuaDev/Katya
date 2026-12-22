@@ -7,25 +7,62 @@
     if detector.is_wake_word(audio_bytes):
         print("Катя услышана!")
 
-audio_bytes — WAV/WebM/Ogg, numpy-массив float32 16 kHz или путь к файлу.
+Аудио: bytes WAV/PCM, numpy-массив float32 16 kHz или путь к файлу.
+Зависимости: только numpy + стандартная библиотека (librosa/scipy не нужны).
 """
 import os
 import pickle
+import sys
 
 import numpy as np
 
-from audio_utils import FEATURE_DIM, SAMPLE_RATE, TARGET_DURATION, extract_features, process_audio
+try:
+    from .light_features import (
+        FEATURE_DIM,
+        SAMPLE_RATE,
+        TARGET_DURATION,
+        extract_features,
+        process_audio,
+    )
+except ImportError:
+    from light_features import (
+        FEATURE_DIM,
+        SAMPLE_RATE,
+        TARGET_DURATION,
+        extract_features,
+        process_audio,
+    )
 
-DEFAULT_MODEL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "katya_wakeword.pkl")
+DEFAULT_THRESHOLD = 0.8
+
+
+def _default_model_path():
+    candidates = []
+    if getattr(sys, "frozen", False):
+        # Сначала модель рядом с exe (её можно переобучить без пересборки),
+        # затем встроенная в сборку копия.
+        candidates.append(os.path.join(os.path.dirname(sys.executable), "katya_wakeword", "models", "katya_wakeword.pkl"))
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(os.path.join(meipass, "katya_wakeword", "models", "katya_wakeword.pkl"))
+    candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "katya_wakeword.pkl"))
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    return candidates[-1]
+
+
+DEFAULT_MODEL = _default_model_path()
 
 
 class KatyaWakeWordDetector:
     """Лёгкий CPU-детектор ключевого слова «Катя» (MFCC + MLP)."""
 
-    def __init__(self, model_path=None, threshold=0.65, sample_rate=SAMPLE_RATE):
+    def __init__(self, model_path=None, threshold=DEFAULT_THRESHOLD, sample_rate=SAMPLE_RATE):
         self.model_path = model_path or DEFAULT_MODEL
         self.threshold = float(threshold)
         self.sample_rate = int(sample_rate)
+        self.target_duration = TARGET_DURATION
         self.model = None
         self.last_confidence = 0.0
         if os.path.exists(self.model_path):
@@ -47,22 +84,21 @@ class KatyaWakeWordDetector:
             with open(audio, "rb") as handle:
                 audio = handle.read()
         if isinstance(audio, (bytes, bytearray, memoryview)):
-            return process_audio(
-                bytes(audio),
-                trim=True,
-                normalize=True,
-                fixed_length=True,
-            )
+            return process_audio(bytes(audio))
         arr = np.asarray(audio, dtype=np.float32).reshape(-1)
         if arr.size and float(np.max(np.abs(arr))) > 1.5:
             arr = arr / 32768.0
-        arr = process_audio(
-            arr.astype(np.float32).tobytes(),
-            trim=True,
-            normalize=True,
-            fixed_length=True,
-        )
-        return arr
+        # Переводим во float32 WAV и прогоняем тот же конвейер.
+        import wave
+        import io
+        buf = io.BytesIO()
+        pcm = (np.clip(arr, -1.0, 1.0) * 32767.0).astype("<i2")
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(self.sample_rate)
+            wf.writeframes(pcm.tobytes())
+        return process_audio(buf.getvalue())
 
     def _proba(self, vec):
         m = self.model
@@ -134,4 +170,4 @@ class KatyaWakeWordDetector:
                     time.sleep(0.1)
 
 
-__all__ = ["KatyaWakeWordDetector"]
+__all__ = ["KatyaWakeWordDetector", "DEFAULT_MODEL", "DEFAULT_THRESHOLD"]

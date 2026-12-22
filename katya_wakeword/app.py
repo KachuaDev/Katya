@@ -8,8 +8,12 @@ from werkzeug.utils import secure_filename
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
-from audio_utils import process_audio, write_wav
-from katya_detector import DEFAULT_MODEL, KatyaWakeWordDetector
+try:
+    from .audio_utils import process_audio, write_wav
+    from .katya_detector import DEFAULT_MODEL, KatyaWakeWordDetector
+except ImportError:
+    from audio_utils import process_audio, write_wav
+    from katya_detector import DEFAULT_MODEL, KatyaWakeWordDetector
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATASET_DIR = os.path.join(BASE_DIR, "dataset")

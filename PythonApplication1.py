@@ -2772,17 +2772,92 @@ def toggle_listen():
         set_status("пауза", YELLOW)
 
 
+# --- Локальная модель wake word «Катя» ---
+wake_detector = None
+_wake_detector_tried = False
+
+
+def _get_wake_detector():
+    """Лениво загружает обученную модель из katya_wakeword/models/."""
+    global wake_detector, _wake_detector_tried
+    if _wake_detector_tried:
+        return wake_detector
+    _wake_detector_tried = True
+    try:
+        from katya_wakeword.katya_detector import KatyaWakeWordDetector
+        wake_detector = KatyaWakeWordDetector(threshold=0.8)
+        add_message("Система", "Wake word «Катя»: локальная модель активна")
+    except Exception:
+        wake_detector = None
+    return wake_detector
+
+
+def _wait_for_wake_word(detector):
+    """Ждёт имя «Катя» в потоке микрофона VoiceEar (без второго микрофона).
+
+    Требует два подтверждения подряд с интервалом 0.3 с, чтобы не реагировать
+    на случайный шум. Возвращает False, если Катя заговорила/выключили слух.
+    """
+    import numpy as np
+    win = int(round(1.2 * 16000))
+    buf = np.zeros(win, dtype=np.float32)
+    last_check = 0.0
+    first_hit = 0.0
+    while True:
+        if IS_SPEAKING or (not auto_listen_enabled) or _speaking.is_set():
+            return False
+        if ear._paused.is_set():
+            time.sleep(0.1)
+            continue
+        chunk = ear._read_chunk()
+        if chunk is None:
+            time.sleep(0.05)
+            continue
+        samples = np.frombuffer(chunk, dtype="<i2").astype(np.float32) / 32768.0
+        if len(samples) >= win:
+            buf[:] = samples[-win:]
+        else:
+            buf[:-len(samples)] = buf[len(samples):]
+            buf[-len(samples):] = samples
+        now = time.time()
+        if now - last_check < 0.2:
+            continue
+        last_check = now
+        try:
+            hit = detector.is_wake_word(buf.copy())
+        except Exception:
+            hit = False
+        if hit:
+            if first_hit == 0.0:
+                first_hit = now
+            elif now - first_hit >= 0.3:
+                return True
+        else:
+            first_hit = 0.0
+
+
 def _voice_loop():
-    """Фоновый слух (wake/voice loop): слушает микрофон, когда Катя молчит."""
+    """Фоновый слух: wake word «Катя» по обученной модели + команда через Vosk."""
     global IS_SPEAKING
+    detector = _get_wake_detector()
     while True:
         try:
             if IS_SPEAKING or (not auto_listen_enabled) or _speaking.is_set():
                 time.sleep(0.1)
                 continue
-            text = ear.listen()
-            if text and auto_listen_enabled and not IS_SPEAKING:
-                ui_queue.put(("voice", text))
+            if detector is not None:
+                if not _wait_for_wake_word(detector):
+                    continue
+                if IS_SPEAKING or (not auto_listen_enabled) or _speaking.is_set():
+                    continue
+                text = ear.listen(seconds=5, phrase_time_limit=6)
+                if auto_listen_enabled and not IS_SPEAKING:
+                    ui_queue.put(("voice", text or "Катя"))
+            else:
+                # Резервный режим, если модель не обучена.
+                text = ear.listen()
+                if text and auto_listen_enabled and not IS_SPEAKING:
+                    ui_queue.put(("voice", text))
         except Exception:
             time.sleep(0.5)
 

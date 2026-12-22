@@ -12,14 +12,24 @@ import time
 
 import numpy as np
 
-from audio_utils import (
-    FEATURE_DIM,
-    SAMPLE_RATE,
-    TARGET_DURATION,
-    extract_features,
-    pad_or_trim,
-    process_audio,
-)
+try:
+    from .audio_utils import (
+        FEATURE_DIM,
+        SAMPLE_RATE,
+        TARGET_DURATION,
+        extract_features,
+        pad_or_trim,
+        process_audio,
+    )
+except ImportError:
+    from audio_utils import (
+        FEATURE_DIM,
+        SAMPLE_RATE,
+        TARGET_DURATION,
+        extract_features,
+        pad_or_trim,
+        process_audio,
+    )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATASET_DIR = os.path.join(BASE_DIR, "dataset")
@@ -175,7 +185,10 @@ def train_model(progress=None):
         raise RuntimeError("Нет фоновых/негативных записей (dataset/negative). Запишите несколько примеров.")
     _report(5, "Positive: %d · Negative: %d" % (len(pos_files), len(neg_files)))
 
-    from audio_utils import augment
+    try:
+        from .audio_utils import augment
+    except ImportError:
+        from audio_utils import augment
 
     rng = np.random.default_rng(2026)
     X = []
