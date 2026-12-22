@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Катя · Wake Word Studio</title>
+<style>
+  :root{
+    --bg:#0d1017; --card:#151a24; --card2:#1b2230; --line:#283142;
+    --text:#e8edf7; --muted:#8b97ad; --accent:#6c8cff; --accent2:#8aa3ff;
+    --green:#2ed573; --red:#ff5f6d; --amber:#ffb84d;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:radial-gradient(1200px 600px at 20% -10%,#1a2338 0%,var(--bg) 60%);
+    color:var(--text);font:15px/1.5 "Segoe UI",Inter,system-ui,sans-serif;min-height:100vh}
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 20px 64px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:26px;flex-wrap:wrap}
+  h1{margin:0;font-size:26px;font-weight:700;letter-spacing:-.3px}
+  h1 span{color:var(--accent)}
+  .sub{color:var(--muted);font-size:13px;margin-top:3px}
+  .pill{display:inline-flex;align-items:center;gap:7px;padding:6px 12px;border-radius:999px;
+    background:var(--card);border:1px solid var(--line);font-size:12px;color:var(--muted)}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--muted)}
+  .dot.on{background:var(--green);box-shadow:0 0 10px var(--green)}
+  .tabs{display:flex;gap:8px;margin-bottom:22px;border-bottom:1px solid var(--line);padding-bottom:12px;flex-wrap:wrap}
+  .tab{background:transparent;border:1px solid transparent;color:var(--muted);padding:9px 16px;border-radius:10px;
+    cursor:pointer;font-size:14px;font-weight:600;transition:.18s}
+  .tab:hover{color:var(--text);background:var(--card)}
+  .tab.active{color:var(--text);background:var(--card2);border-color:var(--line)}
+  .panel{display:none}
+  .panel.active{display:block}
+  .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+  @media(max-width:760px){.grid{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px}
+  .card h2{margin:0 0 6px;font-size:17px}
+  .card .hint{color:var(--muted);font-size:13px;margin:0 0 18px}
+  .btn{display:inline-flex;align-items:center;justify-content:center;gap:9px;border:1px solid var(--line);
+    background:var(--card2);color:var(--text);border-radius:12px;padding:12px 18px;font-size:14px;font-weight:600;
+    cursor:pointer;transition:.15s;user-select:none;-webkit-user-select:none;touch-action:manipulation}
+  .btn:hover{border-color:#3b4a66;background:#222b3c}
+  .btn:active{transform:translateY(1px)}
+  .btn.primary{background:linear-gradient(135deg,#5875e8,#7b6cf0);border-color:transparent;color:#fff;width:100%;
+    font-size:16px;padding:16px}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .btn.pos{width:100%;background:linear-gradient(135deg,#1f7a4d,#2ed573);border-color:transparent;color:#fff;font-size:15px;padding:16px}
+  .btn.neg{width:100%;background:linear-gradient(135deg,#3d475e,#55627e);border-color:transparent;color:#fff;font-size:15px;padding:16px}
+  .btn.recording{animation:pulse 1s infinite;box-shadow:0 0 0 4px rgba(255,95,109,.22)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  @keyframes pulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.25)}}
+  .recwrap{position:relative;overflow:hidden;border-radius:12px}
+  .recbar{position:absolute;left:0;bottom:0;height:4px;width:0;background:#fff;opacity:.9;transition:none}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:8px}
+  .stat{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+  .stat .num{font-size:30px;font-weight:750;line-height:1.1}
+  .stat .lbl{font-size:12px;color:var(--muted);margin-top:4px}
+  .progress{height:8px;border-radius:99px;background:#0d111a;overflow:hidden;border:1px solid var(--line);margin-top:12px}
+  .progress > i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--accent),var(--green));transition:width .25s}
+  .row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+  .row:last-child{border-bottom:0}
+  .badge{font-size:11px;font-weight:700;padding:3px 8px;border-radius:6px;letter-spacing:.3px}
+  .badge.pos{background:rgba(46,213,115,.14);color:var(--green)}
+  .badge.neg{background:rgba(139,151,173,.16);color:#aab6ca}
+  .rec-name{font-size:12px;color:var(--muted);font-family:Consolas,monospace;overflow:hidden;text-overflow:ellipsis;max-width:250px}
+  .mini{background:var(--card2);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:5px 10px;font-size:12px;cursor:pointer}
+  .mini:hover{border-color:#44557a}
+  .mini.del:hover{border-color:var(--red);color:var(--red)}
+  .mini-row{display:flex;gap:6px}
+  audio{height:32px;max-width:100%;margin-top:8px}
+  .log{background:#0a0d14;border:1px solid var(--line);border-radius:12px;padding:12px 14px;height:220px;
+    overflow:auto;font:12px/1.65 Consolas,monospace;color:#a8b6cf;white-space:pre-wrap;margin-top:14px}
+  .log .ok{color:var(--green)}
+  .log .err{color:var(--red)}
+  .meter-wrap{margin:22px 0 12px}
+  .meter-label{display:flex;justify-content:space-between;font-size:13px;color:var(--muted);margin-bottom:8px}
+  .meter{height:18px;border-radius:99px;background:#0a0d14;border:1px solid var(--line);overflow:hidden}
+  .meter > i{display:block;height:100%;width:0;background:linear-gradient(90deg,#4d7cff,#2ed573);transition:width .12s linear}
+  .detect{border-radius:14px;padding:18px;text-align:center;font-size:19px;font-weight:800;letter-spacing:.6px;
+    border:1px solid var(--line);background:var(--card2);color:var(--muted);transition:.2s}
+  .detect.hit{background:rgba(46,213,115,.16);border-color:var(--green);color:var(--green);
+    box-shadow:0 0 28px rgba(46,213,115,.25)}
+  .toast{position:fixed;right:20px;bottom:20px;background:#20283a;border:1px solid var(--line);color:var(--text);
+    padding:12px 16px;border-radius:12px;font-size:13px;opacity:0;transform:translateY(10px);transition:.2s;
+    pointer-events:none;max-width:360px;z-index:99}
+  .toast.show{opacity:1;transform:none}
+  .toast.err{border-color:var(--red);color:#ffb3ba}
+  .foot{margin-top:22px;color:var(--muted);font-size:12px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1><span>Катя</span> · Wake Word Studio</h1>
+      <div class="sub">Сбор голосовых примеров, обучение локальной модели и проверка в реальном времени</div>
+    </div>
+    <div class="pill"><span class="dot" id="modelDot"></span><span id="modelLabel">Модель не обучена</span></div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="dataset">1 · Датасет</button>
+    <button class="tab" data-tab="train">2 · Обучение</button>
+    <button class="tab" data-tab="live">3 · Тест в реальном времени</button>
+  </div>
+
+  <!-- ДАТАСЕТ -->
+  <section class="panel active" id="panel-dataset">
+    <div class="grid">
+      <div class="card">
+        <h2>Запись голосовых примеров</h2>
+        <p class="hint">Клик — записать 1.5 секунды, удержание — пока держите кнопку (минимум 1.5 сек). Говорите по-разному: тихо, громко, с улыбкой, с вопросом.</p>
+        <div class="stats">
+          <div class="stat"><div class="num" id="posCount">0</div><div class="lbl">«Катя» · Positive (цель 20–30)</div></div>
+          <div class="stat"><div class="num" id="negCount">0</div><div class="lbl">Фон / другие слова · Negative</div></div>
+        </div>
+        <div class="progress"><i id="goalBar"></i></div>
+        <div class="hint" style="margin:8px 0 18px" id="goalText">Цель: минимум 20–30 записей слова «Катя»</div>
+        <div class="recwrap">
+          <button class="btn pos" id="btnPos">● Записать слово «Катя» (Positive)</button>
+          <div class="recbar" id="barPos"></div>
+        </div>
+        <div style="height:12px"></div>
+        <div class="recwrap">
+          <button class="btn neg" id="btnNeg">● Записать фон / другие слова (Negative)</button>
+          <div class="recbar" id="barNeg"></div>
+        </div>
+        <p class="hint" style="margin:16px 0 0">Формат сохраняется автоматически: WAV, 16 kHz, mono, 16-bit PCM, обрезка тишины и нормализация громкости.</p>
+      </div>
+
+      <div class="card">
+        <h2>Последние записи</h2>
+        <p class="hint">Прослушайте и удалите бракованные примеры — качество важнее количества.</p>
+        <div id="records"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ОБУЧЕНИЕ -->
+  <section class="panel" id="panel-train">
+    <div class="card" style="max-width:760px;margin:0 auto">
+      <h2>Обучение лёгкой модели «Катя»</h2>
+      <p class="hint">MFCC + delta (80 признаков) → нейросеть MLP (64→32→1). Аугментация скорости, тона и шума создаёт 200+ примеров. Модель работает на CPU за миллисекунды и сохраняется в <code>models/katya_wakeword.pkl</code>.</p>
+      <button class="btn primary" id="btnTrain">⚡ Обучить модель «Катя»</button>
+      <div class="meter-wrap">
+        <div class="meter-label"><span>Прогресс обучения</span><span id="trainPct">0%</span></div>
+        <div class="progress" style="margin:0"><i id="trainBar"></i></div>
+      </div>
+      <div class="log" id="trainLog">Готово к обучению. Запишите минимум 20 «Катя» и несколько фоновых примеров.</div>
+      <div class="foot" id="modelInfo"></div>
+    </div>
+  </section>
+
+  <!-- LIVE -->
+  <section class="panel" id="panel-live">
+    <div class="card" style="max-width:760px;margin:0 auto">
+      <h2>Тест в реальном времени</h2>
+      <p class="hint">Нажмите «Запустить прослушку» и произносите «Катя» / другие слова — модель покажет уверенность в процентах.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap">
+        <button class="btn primary" id="btnLive" style="width:auto;flex:1">🎙 Запустить прослушку</button>
+      </div>
+      <div class="meter-wrap">
+        <div class="meter-label"><span>Уверенность модели</span><span id="confText">0%</span></div>
+        <div class="meter"><i id="confBar"></i></div>
+      </div>
+      <div class="detect" id="detectBox">ОЖИДАНИЕ · ПРОИЗНОСИТЕ «КАТЯ»</div>
+      <div class="foot" id="liveInfo">Порог срабатывания: 65%</div>
+    </div>
+  </section>
+
+  <div class="foot">Локальный сервис · данные никуда не отправляются · <code>katya_detector.py</code> готов к импорту</div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const SR = 16000, WIN = 19200; // 1.2 секунды @ 16 kHz
+let audioCtx = null, capture = null, live = null, trainPoll = null, pointerHeld = false;
+let toastTimer = null;
+
+function toast(msg, err=false){
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=> el.className='toast', 3600);
+}
+
+async function getCtx(){
+  if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if(audioCtx.state === 'suspended') await audioCtx.resume();
+  return audioCtx;
+}
+
+function resample(input, inRate, outRate){
+  if(inRate === outRate) return input;
+  const ratio = inRate / outRate;
+  const n = Math.max(1, Math.round(input.length / ratio));
+  const out = new Float32Array(n);
+  for(let i=0;i<n;i++){
+    const p = i * ratio, i0 = Math.floor(p), i1 = Math.min(input.length-1, i0+1), f = p - i0;
+    out[i] = input[i0]*(1-f) + input[i1]*f;
+  }
+  return out;
+}
+
+function concatFloats(list){
+  let total = 0; for(const c of list) total += c.length;
+  const out = new Float32Array(total);
+  let off = 0;
+  for(const c of list){ out.set(c, off); off += c.length; }
+  return out;
+}
+
+function wavBlob(samples, rate){
+  const n = samples.length, buf = new ArrayBuffer(44 + n*2), v = new DataView(buf);
+  const ws = (o,s)=>{ for(let i=0;i<s.length;i++) v.setUint8(o+i, s.charCodeAt(i)); };
+  ws(0,'RIFF'); v.setUint32(4, 36+n*2, true); ws(8,'WAVE'); ws(12,'fmt ');
+  v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+  v.setUint32(24,rate,true); v.setUint32(28,rate*2,true);
+  v.setUint16(32,2,true); v.setUint16(34,16,true);
+  ws(36,'data'); v.setUint32(40, n*2, true);
+  let o = 44;
+  for(let i=0;i<n;i++){
+    let s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(o, s<0 ? s*0x8000 : s*0x7FFF, true); o += 2;
+  }
+  return new Blob([buf], {type:'audio/wav'});
+}
+
+async function openMic(){
+  const ctx = await getCtx();
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio:{echoCancellation:true, noiseSuppression:false, autoGainControl:false}
+  });
+  const src = ctx.createMediaStreamSource(stream);
+  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  const sink = ctx.createGain(); sink.gain.value = 0;
+  src.connect(proc); proc.connect(sink); sink.connect(ctx.destination);
+  return {ctx, stream, src, proc, sink};
+}
+
+function closeMic(m){
+  try{ m.src.disconnect(); m.proc.disconnect(); m.sink.disconnect(); }catch(e){}
+  try{ m.stream.getTracks().forEach(t=>t.stop()); }catch(e){}
+}
+
+// --- Запись примеров (клик 1.5с или удержание) ---
+async function beginRecording(label, btn, bar){
+  if(capture) return;
+  pointerHeld = true;
+  let mic;
+  try{ mic = await openMic(); }
+  catch(e){ toast('Нет доступа к микрофону: ' + e.message, true); return; }
+  const chunks = [];
+  mic.proc.onaudioprocess = (e)=> chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  const c = {label, btn, bar, mic, chunks, startedAt: performance.now(), released:!pointerHeld, minReached:false, timer:null, raf:null, finishing:false};
+  capture = c;
+  btn.classList.add('recording');
+  btn.disabled = true;
+
+  const tick = ()=>{
+    if(capture !== c) return;
+    const p = Math.min(1, (performance.now()-c.startedAt)/1500);
+    bar.style.width = (p*100)+'%';
+    c.raf = requestAnimationFrame(tick);
+  };
+  tick();
+
+  c.timer = setTimeout(()=>{
+    if(capture !== c) return;
+    c.minReached = true;
+    if(c.released) finishRecording();
+  }, 1500);
+}
+
+function releaseRecording(){
+  pointerHeld = false;
+  const c = capture;
+  if(!c) return;
+  c.released = true;
+  if(c.minReached) finishRecording();
+}
+
+async function finishRecording(){
+  const c = capture;
+  if(!c || c.finishing) return;
+  c.finishing = true;
+  capture = null;
+  clearTimeout(c.timer);
+  cancelAnimationFrame(c.raf);
+  c.btn.classList.remove('recording');
+  c.btn.disabled = false;
+  c.bar.style.width = '0%';
+  closeMic(c.mic);
+
+  const raw = concatFloats(c.chunks);
+  const pcm = resample(raw, c.mic.ctx.sampleRate, SR);
+  if(pcm.length < SR*0.3){ toast('Запись слишком короткая', true); return; }
+  await uploadAudio(c.label, wavBlob(pcm, SR));
+}
+
+async function uploadAudio(label, blob){
+  try{
+    const r = await fetch('/api/upload/'+label, {method:'POST', body:blob});
+    const data = await r.json();
+    if(!r.ok) throw new Error(data.error || 'Ошибка загрузки');
+    toast((label==='positive' ? '«Катя» сохранена' : 'Фон сохранён') + ' · ' + (blob.size/1024).toFixed(0) + ' КБ');
+    updateStats(data.stats);
+    loadRecords();
+  }catch(e){ toast(e.message, true); }
+}
+
+function bindHold(btnId, barId, label){
+  const btn = document.getElementById(btnId), bar = document.getElementById(barId);
+  btn.addEventListener('pointerdown', (e)=>{ e.preventDefault(); beginRecording(label, btn, bar); });
+  btn.addEventListener('pointerup', releaseRecording);
+  btn.addEventListener('pointercancel', releaseRecording);
+  window.addEventListener('pointerup', releaseRecording);
+}
+
+// --- Статистика и список записей ---
+async function updateStats(stats){
+  if(!stats) stats = await (await fetch('/api/stats')).json();
+  document.getElementById('posCount').textContent = stats.positive;
+  document.getElementById('negCount').textContent = stats.negative;
+  const goal = stats.goal || 25;
+  const pct = Math.min(100, Math.round(stats.positive/goal*100));
+  document.getElementById('goalBar').style.width = pct+'%';
+  document.getElementById('goalText').textContent = stats.positive >= 20
+    ? 'Цель достигнута! Можно обучать модель ('+stats.positive+' записей).'
+    : 'Цель: минимум 20–30 записей слова «Катя» · осталось ' + Math.max(0, goal-stats.positive);
+  const m = stats.model || {};
+  const dot = document.getElementById('modelDot'), lbl = document.getElementById('modelLabel');
+  if(m.trained){
+    dot.classList.add('on');
+    lbl.textContent = 'Модель обучена · ' + m.accuracy + '%';
+    document.getElementById('modelInfo').textContent =
+      'Последнее обучение: ' + (m.modified||'—') + ' · ' + m.samples + ' примеров · ' +
+      m.size_kb + ' КБ' + (m.onnx ? ' · ONNX экспортирован' : '');
+    document.getElementById('liveInfo').textContent = 'Порог срабатывания: 65% · модель готова';
+  }else{
+    dot.classList.remove('on'); lbl.textContent = 'Модель не обучена';
+  }
+}
+
+let activeAudio = null;
+async function loadRecords(){
+  const data = await (await fetch('/api/records')).json();
+  const box = document.getElementById('records');
+  if(!data.records.length){ box.innerHTML = '<p class="hint">Пока нет записей. Запишите первые примеры слева.</p>'; return; }
+  box.innerHTML = data.records.map(r=>`
+    <div class="row" data-key="${r.label}/${r.filename}">
+      <div style="min-width:0">
+        <span class="badge ${r.label==='positive'?'pos':'neg'}">${r.label==='positive'?'KATYA':'FON'}</span>
+        <span class="rec-name">${r.filename}</span>
+        <div style="font-size:11px;color:var(--muted)">${r.time} · ${(r.size/1024).toFixed(0)} КБ</div>
+      </div>
+      <div class="mini-row">
+        <button class="mini play">Прослушать</button>
+        <button class="mini del">Удалить</button>
+      </div>
+    </div>`).join('');
+  box.querySelectorAll('.row').forEach(row=>{
+    const [label, ...rest] = row.dataset.key.split('/');
+    const filename = rest.join('/');
+    row.querySelector('.play').onclick = ()=>{
+      const url = '/api/audio/'+label+'/'+encodeURIComponent(filename);
+      if(activeAudio){ activeAudio.pause(); activeAudio = null; }
+      const extra = row.querySelector('audio'); if(extra) extra.remove();
+      const a = new Audio(url); activeAudio = a; a.play().catch(()=>{});
+      const div = document.createElement('div'); div.appendChild(a); row.appendChild(div);
+      a.onended = ()=> a.remove();
+    };
+    row.querySelector('.del').onclick = async ()=>{
+      const r = await fetch('/api/delete/'+label+'/'+encodeURIComponent(filename), {method:'POST'});
+      if(r.ok){ const d = await r.json(); updateStats(d.stats); loadRecords(); toast('Запись удалена'); }
+    };
+  });
+}
+
+// --- Обучение ---
+function appendLog(lines, clear=false){
+  const box = document.getElementById('trainLog');
+  if(clear) box.textContent = '';
+  const text = lines.join('\n');
+  if(text) box.textContent += (box.textContent ? '\n' : '') + text;
+  box.scrollTop = box.scrollHeight;
+}
+let shownLogs = 0;
+async function pollTrain(){
+  const s = await (await fetch('/api/train/status')).json();
+  document.getElementById('trainBar').style.width = s.progress+'%';
+  document.getElementById('trainPct').textContent = s.progress+'%';
+  const fresh = s.logs.slice(shownLogs); shownLogs = s.logs.length;
+  appendLog(fresh.map(l=> l.startsWith('[100%]') || l.startsWith('Готово') ? '✓ '+l : l));
+  if(!s.running){
+    clearInterval(trainPoll); trainPoll = null;
+    document.getElementById('btnTrain').disabled = false;
+    document.getElementById('btnTrain').textContent = '⚡ Обучить модель «Катя»';
+    if(s.error){ appendLog(['✗ '+s.error]); toast('Ошибка обучения: '+s.error, true); }
+    else{ toast('Модель «Катя» обучена!', false); }
+    updateStats();
+  }
+}
+document.getElementById('btnTrain').onclick = async ()=>{
+  document.getElementById('btnTrain').disabled = true;
+  document.getElementById('btnTrain').textContent = 'Обучение...';
+  document.getElementById('trainBar').style.width = '0%';
+  document.getElementById('trainPct').textContent = '0%';
+  shownLogs = 0;
+  appendLog([], true);
+  const r = await fetch('/api/train', {method:'POST'});
+  const d = await r.json();
+  if(!r.ok){ toast(d.error, true); document.getElementById('btnTrain').disabled = false;
+    document.getElementById('btnTrain').textContent = '⚡ Обучить модель «Катя»'; return; }
+  trainPoll = setInterval(pollTrain, 500);
+  pollTrain();
+};
+
+// --- Тест в реальном времени ---
+async function toggleLive(){
+  if(live){ stopLive(); return; }
+  let mic;
+  try{ mic = await openMic(); }
+  catch(e){ toast('Нет доступа к микрофону: '+e.message, true); return; }
+  const rolling = new Float32Array(WIN);
+  mic.proc.onaudioprocess = (e)=>{
+    const part = resample(new Float32Array(e.inputBuffer.getChannelData(0)), mic.ctx.sampleRate, SR);
+    rolling.copyWithin(0, part.length);
+    rolling.set(part, WIN-part.length);
+  };
+  const btn = document.getElementById('btnLive');
+  btn.textContent = '■ Остановить прослушку';
+  btn.classList.add('recording');
+  live = {mic, busy:false};
+  const box = document.getElementById('detectBox');
+  box.className = 'detect'; box.textContent = 'СЛУШАЮ... ПРОИЗНОСИТЕ «КАТЯ»';
+
+  live.timer = setInterval(async ()=>{
+    if(!live || live.busy) return;
+    live.busy = true;
+    try{
+      const r = await fetch('/api/predict', {method:'POST', body:wavBlob(rolling, SR)});
+      const d = await r.json();
+      if(!r.ok) throw new Error(d.error);
+      document.getElementById('confBar').style.width = d.confidence+'%';
+      document.getElementById('confText').textContent = d.confidence+'%';
+      const hit = !!d.detected;
+      box.className = 'detect' + (hit ? ' hit' : '');
+      box.textContent = hit ? 'КАТЯ ОБНАРУЖЕНА!' : 'СЛУШАЮ... ПРОИЗНОСИТЕ «КАТЯ»';
+    }catch(e){
+      box.className = 'detect'; box.textContent = 'ОШИБКА: ' + e.message;
+    }finally{ if(live) live.busy = false; }
+  }, 650);
+}
+function stopLive(){
+  if(!live) return;
+  clearInterval(live.timer);
+  closeMic(live.mic);
+  live = null;
+  const btn = document.getElementById('btnLive');
+  btn.textContent = '🎙 Запустить прослушку';
+  btn.classList.remove('recording');
+  const box = document.getElementById('detectBox');
+  box.className = 'detect'; box.textContent = 'ОЖИДАНИЕ · ПРОИЗНОСИТЕ «КАТЯ»';
+  document.getElementById('confBar').style.width = '0%';
+  document.getElementById('confText').textContent = '0%';
+}
+document.getElementById('btnLive').onclick = toggleLive;
+
+// --- Вкладки ---
+document.querySelectorAll('.tab').forEach(t=>{
+  t.onclick = ()=>{
+    document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
+    t.classList.add('active');
+    document.getElementById('panel-'+t.dataset.tab).classList.add('active');
+  };
+});
+
+bindHold('btnPos','barPos','positive');
+bindHold('btnNeg','barNeg','negative');
+updateStats();
+loadRecords();
+</script>
+</body>
+</html>

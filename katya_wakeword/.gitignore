@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+dataset/positive/*.wav
+dataset/negative/*.wav
+models/*.pkl
+models/*.onnx
